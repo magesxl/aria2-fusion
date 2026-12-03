@@ -1,47 +1,45 @@
-// 与Aria2的通信配置
-const aria2Config = {
-  rpcUrl: 'http://localhost:6800/jsonrpc',
-  secret: '',
-  enabled: true,
-  fileSize: 10
-};
-
-// 保存当前下载列表状态，并添加锁定标志
+let aria2Config;
 let currentDownloadItems = {};
+let listRefresh;
+let refreshAgain = false;
+let configGeneration = 0;
+const pendingTaskActions = new Set();
 
-// DOM加载完成后初始化
-document.addEventListener('DOMContentLoaded', () => {
-  // 初始化下载列表
-  renderDownloads();
-
-  // 加载设置
-  loadSettings();
-
-  // 初始化与Aria2的连接
-  initAria2Connection();
-
-  // 定期刷新主页面
-  const refreshInterval = 1000; // 2秒
-  setInterval(refreshMainPage, refreshInterval);
-
-  initHeartbeatChart();
+document.addEventListener('DOMContentLoaded', async () => {
   setupEventListeners();
-  // 确保在窗口调整大小时Canvas保持正确高度
-  window.addEventListener('resize', function () {
-    const canvas = document.getElementById('downloadHeartbeat');
-    canvas.style.height = '24px';
-    if (heartbeatChart) {
-      heartbeatChart.resize();
+  let initialConfig;
+  try {
+    initialConfig = await readAria2Config();
+  } catch {
+    showErrorToast('无法读取 Aria2 设置');
+    return;
+  }
+  applySettings(initialConfig);
+  fillSettingsForm(aria2Config);
+
+  setInterval(refreshMainPage, 1000);
+  initHeartbeatChart();
+  window.addEventListener('resize', () => {
+    document.getElementById('downloadHeartbeat').style.height = '24px';
+    heartbeatChart?.resize();
+  });
+
+  chrome.storage.onChanged.addListener(async (changes, area) => {
+    if (!affectsAria2Config(changes, area)) return;
+    try {
+      applySettings(await readAria2Config());
+    } catch {
+      showErrorToast('无法读取 Aria2 设置');
     }
   });
 });
-
-
 
 // 全局变量
 let heartbeatChart; // 图表对象
 let speedHistory = [0]; // 历史速度数据，初始化为一个点
 let speedMonitorInterval; // 定时器ID
+let speedRequestPending = false;
+let lastBadgeCount;
 const MAX_DATA_POINTS = 30; // 数据点数量
 let clickTooltip = null; // 点击提示元素
 
@@ -319,9 +317,19 @@ function startSpeedMonitoring() {
 
 // 更新下载速度
 function updateDownloadSpeed() {
-  // 构建aria2.getGlobalStats请求
-  getGlobalStat()
+  if (speedRequestPending) return;
+  speedRequestPending = true;
+  const generation = configGeneration;
+  requestAria2(aria2Config, 'aria2.getGlobalStat')
     .then(task => {
+      if (generation !== configGeneration) return;
+      const count = getPendingDownloadCount(task);
+      if (Number.isSafeInteger(count) && count !== lastBadgeCount) {
+        lastBadgeCount = count;
+        sendTaskMessage('refreshBadge').catch(() => {
+          if (generation === configGeneration) lastBadgeCount = undefined;
+        });
+      }
       // 获取下载速度 (字节/秒)
       const downloadSpeed = parseInt(task.downloadSpeed);
 
@@ -335,8 +343,8 @@ function updateDownloadSpeed() {
 
       // 更新图表显示
       updateHeartbeatChart(downloadSpeed);
-    }).catch(error => {
-      console.error('Error fetching aria2 stats:', error);
+    }).catch(() => {
+      if (generation !== configGeneration) return;
 
       // 错误时也添加数据点(0)以保持图表连续性
       if (speedHistory.length > 0) {
@@ -346,7 +354,7 @@ function updateDownloadSpeed() {
         }
         updateHeartbeatChart(0, true);
       }
-    });
+    }).finally(() => { speedRequestPending = false; });
 }
 
 // 更新图表函数
@@ -546,42 +554,72 @@ function toggleAdvancedOptions() {
   }
 }
 
-// 添加新下载任务
-function addNewDownloadTask() {
-  const url = document.getElementById('downloadUrl').value;
-
-  if (url) {
-    // 获取高级选项
-    const priority = document.getElementById('downloadPriority').value;
-    const connections = document.getElementById('connections').value;
-
-    // 构建下载选项
-    const options = {
-      maxConnectionPerServer: connections,
-      priority: priority
-    };
-
-    addDownloadTask(url, options)
-    // 关闭模态窗口并重置表单
-    document.getElementById('addTaskModal').style.display = 'none';
-    document.getElementById('downloadUrl').value = '';
-    document.getElementById('connections').value = '5';
-    document.getElementById('downloadPriority').value = '0';
-  } else {
-    alert('请输入下载链接');
+async function addNewDownloadTask() {
+  const urlInput = document.getElementById('downloadUrl');
+  const connectionInput = document.getElementById('connections');
+  const priorityInput = document.getElementById('downloadPriority');
+  const confirmButton = document.querySelector('.confirm-btn');
+  const url = urlInput.value.trim();
+  if (!url) {
+    showErrorToast('请输入下载链接');
+    return;
   }
-}
-// 清空所有任务
-function clearAllTasks() {
-  // 检查下载列表是否为空
-  const downloadList = document.getElementById('download-list');
-  if (!downloadList || downloadList.querySelector('.empty-list')) {
-    alert('下载列表为空，无需清空！');
+  const connections = Number(connectionInput.value);
+  if (!Number.isInteger(connections) || connections < 1 || connections > 16) {
+    showErrorToast('连接数须为 1 至 16 的整数');
     return;
   }
 
-  if (confirm('确定要清空所有下载任务吗？')) {
-    purgeDownloadResult()
+  confirmButton.disabled = true;
+  try {
+    await sendTaskMessage('addDownload', {
+      url,
+      options: { maxConnectionPerServer: connections, priority: priorityInput.value }
+    });
+    document.getElementById('addTaskModal').style.display = 'none';
+    urlInput.value = '';
+    connectionInput.value = '5';
+    priorityInput.value = '0';
+    void renderDownloads();
+  } catch (error) {
+    showErrorToast('添加失败：' + error.message);
+  } finally {
+    confirmButton.disabled = false;
+  }
+}
+
+async function clearAllTasks() {
+  const config = aria2Config;
+  if (!config || !confirm('确定要停止所有下载并清空任务记录吗？')) return;
+  const button = document.getElementById('clearTasksBtn');
+  button.disabled = true;
+  try {
+    // 先收集整个等待队列，避免删除后分页偏移改变。
+    const active = await requestAria2(config, 'aria2.tellActive', [['gid']]);
+    const waiting = [];
+    const pageSize = 1000;
+    for (let offset = 0; ; offset += pageSize) {
+      const page = await requestAria2(config, 'aria2.tellWaiting', [offset, pageSize, ['gid']]);
+      waiting.push(...page);
+      if (page.length < pageSize) break;
+    }
+
+    const tasks = [...new Set([...waiting, ...active].map(task => task.gid))];
+    let failures = 0;
+    for (const gid of tasks) {
+      try {
+        await stopAria2Task(config, gid);
+      } catch {
+        failures++;
+      }
+    }
+    await requestAria2(config, 'aria2.purgeDownloadResult');
+    if (failures) showErrorToast('还有 ' + failures + ' 个任务无法停止');
+  } catch (error) {
+    showErrorToast('清空失败：' + error.message);
+  } finally {
+    button.disabled = false;
+    void renderDownloads();
   }
 }
 
@@ -591,12 +629,6 @@ function refreshMainPage() {
     renderDownloads(); // 重新渲染下载列表
   }
 }
-
-// 初始化与Aria2的连接
-function initAria2Connection() {
-  updateConnectionIndicator();
-}
-
 
 // 创建下载项元素 - 严格按照原始HTML样式和结构
 function createDownloadItemElement(item, template) {
@@ -698,7 +730,7 @@ function createDownloadItemElement(item, template) {
     const statusBadge1 = itemElement.querySelector('.status-badge-other');
     if (statusBadge1) {
       // 移除所有可能的样式类
-      statusBadge1.className = 'status-badgeother px-2 py-0.5 rounded-full';
+      statusBadge1.className = 'status-badge-other px-2 py-0.5 rounded-full';
       // 确保状态文本被设置
       statusBadge1.textContent = item.status_text;
       // 根据状态添加正确的样式类
@@ -732,7 +764,7 @@ function createDownloadItemElement(item, template) {
 
     return itemElement;
   } catch (error) {
-    console.error('创建下载项元素时出错:', error, item);
+    console.error('创建下载项元素时出错:', error);
     return document.createElement('div'); // 返回空元素防止错误
   }
 }
@@ -778,8 +810,9 @@ function updateDownloadListUI(downloadItems) {
     processedItems[gid] = true;
 
     // 检查项目是否已存在
-    const existingElement = container.querySelector(`[data-gid="${gid}"]`);
+    const existingElement = container.querySelector(`[data-gid="${CSS.escape(gid)}"]`);
     // 如果项目已存在，检查是否需要更新
+    if (existingElement && pendingTaskActions.has(gid)) return;
     if (existingElement) {
       // 更新现有元素
       updateSingleDownloadItem(existingElement, item, templateHTML);
@@ -789,10 +822,16 @@ function updateDownloadListUI(downloadItems) {
       createAndAppendNewItem(container, item, templateHTML);
     }
 
-    // 更新当前状态
     currentDownloadItems[gid] = {
       gid: item.gid,
-      status: item.status
+      status: item.status,
+      filename: item.filename,
+      url: item.url,
+      progress: item.progress,
+      total: item.total,
+      downloaded: item.downloaded,
+      speed: item.speed,
+      error_message: item.error_message
     };
   });
   // 移除不再存在的项目
@@ -844,136 +883,68 @@ function updateSingleDownloadItem(existingElement, item, templateHTML) {
   }
 }
 
-// 创建并添加新项目
 function createAndAppendNewItem(container, item, templateHTML) {
-  const newElement = createDownloadItemElement(item, templateHTML);
-  container.appendChild(newElement);
-
-  // 只存储必要的字段，而不是整个item对象
-  currentDownloadItems[item.gid] = {
-    gid: item.gid,
-    status: item.status
-  };
+  container.appendChild(createDownloadItemElement(item, templateHTML));
 }
-// 移除不再存在的项目
+
 function removeObsoleteItems(container, processedItems) {
-  Object.keys(currentDownloadItems).forEach(gid => {
+  for (const gid of Object.keys(currentDownloadItems)) {
     if (!processedItems[gid]) {
-      const element = container.querySelector(`[data-gid="${gid}"]`);
-      if (element) {
-        // 添加淡出动画
-        element.style.transition = 'opacity 0.3s ease, transform 0.3s ease';
-        element.style.opacity = '0';
-        element.style.transform = 'translateX(10px)';
-
-        // 动画完成后移除元素
-        setTimeout(() => {
-          if (element.parentNode) {
-            element.parentNode.removeChild(element);
-          }
-        }, 300);
-      }
-
-      // 从当前状态和冻结集合中移除
+      container.querySelector(`[data-gid="${CSS.escape(gid)}"]`)?.remove();
       delete currentDownloadItems[gid];
     }
-  });
+  }
 }
 
-
-// 需要更新的判断逻辑
 function needsUpdate(oldItem, newItem) {
-  if (!oldItem || oldItem.status !== newItem.status) return true;
-
-  // 简化逻辑：活跃下载和等待中的下载需要更新
-  return ['active', 'waiting'].includes(newItem.status);
-
+  return !oldItem || Object.keys(oldItem).some(key => oldItem[key] !== newItem[key]);
 }
 
-// 处理下载项的操作（暂停、继续、删除等）- 不修改按钮样式
-function handleDownloadItemAction(event) {
-  // 寻找被点击的按钮
+async function handleDownloadItemAction(event) {
   const target = event.target.closest('button[data-action]');
-  if (!target) return;
+  const gid = target?.dataset.gid;
+  const config = aria2Config;
+  if (!gid || !config || pendingTaskActions.has(gid)) return;
 
-  const action = target.getAttribute('data-action');
-  const gid = target.getAttribute('data-gid');
-
-  if (!gid) return;
-
-  // 找到当前操作的下载项
-  const element = document.querySelector(`[data-gid="${gid}"]`);
-  if (!element) return;
-
-  // 创建一个覆盖层，用于显示加载状态
+  const action = target.dataset.action;
+  const item = target.closest('div[data-gid]');
   const overlay = document.createElement('div');
   overlay.className = 'absolute inset-0 bg-black/10 flex items-center justify-center rounded-lg z-10';
-  overlay.innerHTML = '<div class="animate-spin"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="w-6 h-6 text-white"><path d="M21 12a9 9 0 1 1-6.219-8.56"></path></svg></div>';
+  overlay.setAttribute('role', 'status');
+  overlay.textContent = '处理中…';
+  const originalPosition = item.style.position;
+  item.style.position = 'relative';
+  item.appendChild(overlay);
+  const buttons = item.querySelectorAll('button');
+  buttons.forEach(button => { button.disabled = true; });
+  pendingTaskActions.add(gid);
 
-  // 确保元素有相对定位，以便覆盖层能够正确定位
-  const originalPosition = element.style.position;
-  element.style.position = 'relative';
-
-  // 添加覆盖层
-  element.appendChild(overlay);
-
-  // 禁用所有按钮以防止多次点击
-  const buttons = element.querySelectorAll('button');
-  buttons.forEach(btn => {
-    btn.disabled = true;
-  });
-
-  // 执行操作
-  let actionPromise;
-  switch (action) {
-    case 'pause':
-      actionPromise = pauseDownload(gid);
-      break;
-    case 'resume':
-      actionPromise = resumeDownload(gid);
-      break;
-    case 'remove':
-      actionPromise = removeDownload(gid);
-      // 添加淡出效果
-      element.style.opacity = '0';
-      break;
-    case 'open':
-      actionPromise = openDownloadFolder(gid);
-      break;
-    case 'retry':
-      actionPromise = retryDownload(gid);
-      break;
-  }
-
-  // 处理操作结果
-  if (actionPromise) {
-    actionPromise.then(() => {
-      // 操作成功后刷新列表
-      setTimeout(() => {
-        renderDownloads();
-      }, 500);
-    }).catch(error => {
-      console.error(`执行${action}操作失败:`, error);
-
-      // 移除覆盖层
-      if (overlay.parentNode) {
-        overlay.parentNode.removeChild(overlay);
-      }
-
-      // 恢复元素的原始定位
-      element.style.position = originalPosition;
-
-      // 启用所有按钮
-      buttons.forEach(btn => {
-        btn.disabled = false;
-      });
-
-      // 显示错误提示
-      showErrorToast(`操作失败: ${error.message || '未知错误'}`);
-
-      // 刷新显示当前状态
-      renderDownloads();
-    });
+  try {
+    switch (action) {
+      case 'pause':
+        await requestAria2(config, 'aria2.pause', [gid]);
+        break;
+      case 'resume':
+        await requestAria2(config, 'aria2.unpause', [gid]);
+        break;
+      case 'remove':
+        await removeDownload(config, gid);
+        break;
+      case 'open':
+        await sendTaskMessage('openFolder', { gid });
+        break;
+      case 'retry':
+        await sendTaskMessage('retryDownload', { gid });
+        break;
+    }
+  } catch (error) {
+    showErrorToast('操作失败：' + error.message);
+  } finally {
+    overlay.remove();
+    item.style.position = originalPosition;
+    buttons.forEach(button => { button.disabled = false; });
+    pendingTaskActions.delete(gid);
+    void renderDownloads();
   }
 }
 
@@ -1000,339 +971,146 @@ function showErrorToast(message) {
 
 
 
-// 渲染下载列表 - 修改为显示加载指示器时不清空整个列表
 function renderDownloads() {
-  // 找到正确的容器元素
+  if (!aria2Config) return;
+  if (listRefresh) {
+    refreshAgain = true;
+    return listRefresh;
+  }
+
+  const config = aria2Config;
+  const generation = configGeneration;
   const container = document.getElementById('download-list');
-  if (!container) {
-    console.error('找不到下载列表容器元素');
-    return;
-  }
+  const status = document.getElementById('downloadListStatus');
+  if (!container.children.length) status.textContent = '加载中…';
 
-  // 检查是否正在加载
-  if (container.querySelector('.loading-indicator')) {
-    return; // 已经在加载，避免重复请求
-  }
-
-  // 显示加载状态 (仅在首次加载或容器为空时)
-  if (Object.keys(currentDownloadItems).length === 0 || container.children.length === 0) {
-    container.innerHTML = '<div class="p-8 text-center text-gray-500 loading-indicator"><div class="inline-block animate-spin mr-2"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="w-5 h-5"><path d="M21 12a9 9 0 1 1-6.219-8.56"></path></svg></div>加载中...</div>';
-  }
-
-  // 获取所有任务并渲染
-  getAllAria2Tasks()
-    .then(results => {
-      // 移除加载指示器
-      const loadingIndicator = document.getElementById('loading-indicator');
-      if (loadingIndicator) {
-        loadingIndicator.remove();
-      }
-
-      if (!results || !Array.isArray(results)) {
-        if (Object.keys(currentDownloadItems).length === 0) {
-          container.innerHTML = '<div class="p-8 text-center text-gray-500 empty-list">无法获取下载任务</div>';
-        }
-        return;
-      }
-
-      // 处理获取到的任务数据
-      const activeTasks = Array.isArray(results[0]) ? results[0].flat() : [];
-      const waitingTasks = Array.isArray(results[1]) ? results[1].flat() : [];
-      const stoppedTasks = Array.isArray(results[2]) ? results[2].flat() : [];
-
-      // 转换数据格式为前端可用的格式
-      const downloadItems = [];
-
-      // 处理活跃任务
-      activeTasks.forEach(task => {
-        downloadItems.push(convertTaskToDownloadItem(task));
-      });
-
-      // 处理等待任务
-      waitingTasks.forEach(task => {
-        downloadItems.push(convertTaskToDownloadItem(task));
-      });
-
-      // 处理已完成/已停止任务
-      stoppedTasks.forEach(task => {
-        downloadItems.push(convertTaskToDownloadItem(task));
-      });
-
-      // 使用下载项数据更新UI
-      updateDownloadListUI(downloadItems);
+  listRefresh = getAllAria2Tasks(config)
+    .then(tasks => {
+      if (generation !== configGeneration) return;
+      status.textContent = '';
+      updateConnectionIndicator(true);
+      updateDownloadListUI(tasks.map(convertTaskToDownloadItem));
     })
-    .catch(error => {
-      console.error('获取下载列表时出错:', error);
-
-      // 清除加载指示器
-      const loadingElement = container.querySelector('.loading-indicator');
-      if (loadingElement) {
-        container.removeChild(loadingElement);
+    .catch(() => {
+      if (generation === configGeneration) {
+        status.textContent = '无法获取下载任务，正在重试';
+        updateConnectionIndicator(false);
       }
-
-      if (Object.keys(currentDownloadItems).length === 0) {
-        container.innerHTML = '<div class="p-8 text-center text-gray-500 empty-list">获取下载任务失败</div>';
+    })
+    .finally(() => {
+      listRefresh = undefined;
+      if (refreshAgain) {
+        refreshAgain = false;
+        void renderDownloads();
       }
     });
+  return listRefresh;
 }
 
-// 添加下载任务
-function addDownloadTask(url, options) {
-  console.log("Adding download task:", url, "options:", options);
-  // 将URL发送到后台脚本处理
-  chrome.runtime.sendMessage({
-    action: 'addDownload',
-    url: url,
-    options: options,
-  });
-  // 需要刷新界面
-  renderDownloads();
-}
-// 加载设置
-function loadSettings() {
-  chrome.storage.sync.get({
-    rpcUrl: 'http://localhost:6800/jsonrpc',
-    aria2secret: '',
-    aria2enabled: true,
-    aria2fileSize: 10
-  }, (items) => {
-    // 更新本地配置
-    aria2Config.rpcUrl = items.rpcUrl;
-    aria2Config.secret = items.aria2secret;
-    aria2Config.enabled = items.aria2enabled;
-    aria2Config.fileSize = items.aria2fileSize;
-
-    // 更新表单
-    document.getElementById('aria2url').value = items.rpcUrl;
-    document.getElementById('aria2secret').value = items.aria2secret;
-    document.getElementById('aria2enabled').checked = items.aria2enabled;
-    document.getElementById('aria2fileSize').value = items.aria2fileSize;
-  });
+async function sendTaskMessage(action, payload) {
+  const response = await chrome.runtime.sendMessage({ action, ...payload });
+  if (!response?.success) throw new Error(response?.error || '后台未返回操作结果');
+  return response.result;
 }
 
+function applySettings(config) {
+  const connectionChanged = aria2Config?.rpcUrl !== config.rpcUrl || aria2Config?.secret !== config.secret;
+  aria2Config = config;
+  if (connectionChanged) {
+    ++configGeneration;
+    currentDownloadItems = {};
+    document.getElementById('download-list').replaceChildren();
+    speedHistory = [0];
+    lastBadgeCount = undefined;
+    void renderDownloads();
+  }
+}
 
-// 保存设置
-function saveSettings() {
-  let config = {
-    rpcUrl: document.getElementById('aria2url').value,
+function fillSettingsForm(config) {
+  document.getElementById('aria2url').value = config.rpcUrl;
+  document.getElementById('aria2secret').value = config.secret;
+  document.getElementById('aria2enabled').checked = config.enabled;
+  document.getElementById('aria2fileSize').value = config.fileSize;
+}
+
+function readSettingsForm() {
+  const value = document.getElementById('aria2url').value.trim();
+  return {
+    rpcUrl: parseAria2Url(value).href,
     secret: document.getElementById('aria2secret').value,
     enabled: document.getElementById('aria2enabled').checked,
-    fileSize: parseInt(document.getElementById('aria2fileSize').value)
+    fileSize: document.getElementById('aria2fileSize').valueAsNumber
   };
+}
 
-  if (isNaN(config.fileSize) || config.fileSize < 0) {
-    showStatusMessage('文件大小无效', 'error');
-    return;
-  }
-  // Create storage object with aria2 prefix
-  let storageData = {};
-  for (let key in config) {
-    storageData['aria2' + key] = config[key];
-  }
-  chrome.storage.sync.set(storageData, function () {
-    if (chrome.runtime.lastError) {
-      showStatusMessage('保存设置失败: ' + chrome.runtime.lastError.message, 'error');
-      return;
+async function saveSettings() {
+  const button = document.getElementById('saveSettings');
+  button.disabled = true;
+  try {
+    const config = readSettingsForm();
+    if (!Number.isSafeInteger(config.fileSize) || config.fileSize < 0) {
+      throw new Error('文件大小须为非负整数');
     }
-
-    // Update local config
-    for (let key in config) {
-      aria2Config[key] = config[key];
-    }
-
-    // Update background script config
-    chrome.runtime.sendMessage({
-      action: 'saveConfig',
-      config: config
-    });
-
-    // Show success message
+    await writeAria2Config(config);
+    applySettings(config);
     showStatusMessage('设置已保存', 'success');
-
-    // 更新连接状态指示器
-    updateConnectionIndicator();
-    loadSettings();
-  });
+  } catch (error) {
+    showStatusMessage('保存失败：' + error.message, 'error');
+  } finally {
+    button.disabled = false;
+  }
 }
+
 function showStatusMessage(message, type) {
-  let statusEl = document.getElementById('connectionStatus');
-  statusEl.style.display = 'block';
-  statusEl.textContent = message;
-  statusEl.className = 'connection-status ' + type;
-
-  // Hide message after 3 seconds
-  setTimeout(function () {
-    statusEl.style.display = 'none';
-  }, 3000);
+  const status = document.getElementById('connectionStatus');
+  status.style.display = 'block';
+  status.textContent = message;
+  status.className = 'connection-status ' + type;
 }
-// 重置设置
+
 function resetSettings() {
-  // 默认设置
-  document.getElementById('aria2url').value = 'http://localhost:6800/jsonrpc';
-  document.getElementById('aria2secret').value = '';
-  document.getElementById('aria2enabled').checked = true;
-  document.getElementById('aria2fileSize').value = '10';
-
-  // 隐藏状态提示
-  const statusEl = document.getElementById('connectionStatus');
-  statusEl.style.display = 'none';
+  fillSettingsForm(defaultAria2Config);
+  document.getElementById('connectionStatus').style.display = 'none';
 }
 
-
-
-// 查询进行中的下载
-function testConnection() {
-  const statusEl = document.getElementById('connectionStatus');
-  statusEl.style.display = 'block';
-  statusEl.textContent = '正在测试连接...';
-  statusEl.className = 'connection-status';
-  sendAria2Request("aria2.getVersion", [])
-    .then(task => {
-      if (task.version) {
-        statusEl.textContent = `连接成功！Aria2 版本: ${task.version}`;
-        statusEl.className = 'connection-status success';
-      } else {
-        statusEl.textContent = '连接失败: 无效的响应数据';
-        statusEl.className = 'connection-status error';
-      }
-    })
-    .catch(error => {
-      statusEl.textContent = `连接失败: ${error.message}`;
-      statusEl.className = 'connection-status error';
-    });
+async function testConnection() {
+  const button = document.getElementById('testConnection');
+  button.disabled = true;
+  showStatusMessage('正在测试连接…', '');
+  try {
+    const version = await requestAria2(readSettingsForm(), 'aria2.getVersion');
+    if (!version?.version) throw new Error('无效的响应数据');
+    showStatusMessage('连接成功。Aria2 版本 ' + version.version, 'success');
+  } catch (error) {
+    showStatusMessage('连接失败：' + error.message, 'error');
+  } finally {
+    button.disabled = false;
+  }
 }
 
-// 更新连接状态指示器// 更新连接状态指示器
-function updateConnectionIndicator() {
+function updateConnectionIndicator(connected) {
   const indicator = document.getElementById('connectionIndicator');
+  const label = connected ? '已连接' : '连接失败';
+  if (indicator.textContent === label) return;
+  const dot = document.createElement('span');
+  dot.className = 'w-2 h-2 rounded-full ' + (connected ? 'bg-emerald-500 animate-pulse' : 'bg-red-500');
+  indicator.className = 'px-3 py-1 rounded-full text-xs font-medium border flex items-center gap-1.5 ' +
+    (connected ? 'bg-emerald-100 text-emerald-700 border-emerald-200' : 'bg-red-100 text-red-700 border-red-200');
+  indicator.replaceChildren(dot, label);
+}
 
-  // 检查连接配置
-  if (!aria2Config.rpcUrl) {
-    indicator.textContent = '未配置';
-    indicator.className = 'px-3 py-1 rounded-full text-xs font-medium bg-gray-100 text-gray-700 border border-gray-200 flex items-center gap-1.5';
-    indicator.querySelector('span').className = 'w-2 h-2 rounded-full bg-gray-500';
-    return;
+async function getAllAria2Tasks(config) {
+  const methods = [
+    { methodName: 'aria2.tellActive', params: withAria2Token(config, []) },
+    { methodName: 'aria2.tellWaiting', params: withAria2Token(config, [0, 1000]) },
+    { methodName: 'aria2.tellStopped', params: withAria2Token(config, [0, 1000]) }
+  ];
+  const results = await requestAria2(config, 'system.multicall', [methods]);
+  if (!Array.isArray(results) || results.length !== methods.length ||
+      results.some(result => !Array.isArray(result) || !Array.isArray(result[0]))) {
+    throw new Error('Aria2 未返回完整的任务列表');
   }
-  sendAria2Request("aria2.getVersion", [])
-    .then(task => {
-      if (task.version) {
-        indicator.textContent = '已连接';
-        indicator.className = 'px-3 py-1 rounded-full text-xs font-medium bg-emerald-100 text-emerald-700 border border-emerald-200 flex items-center gap-1.5';
-        // 更新脉冲点样式
-        const pulseSpan = document.createElement('span');
-        pulseSpan.className = 'w-2 h-2 rounded-full bg-emerald-500 animate-pulse';
-        indicator.prepend(pulseSpan);
-      } else {
-        throw new Error('连接失败');
-
-      }
-    })
-    .catch(error => {
-      indicator.textContent = '连接失败';
-      indicator.className = 'px-3 py-1 rounded-full text-xs font-medium bg-red-100 text-red-700 border border-red-200 flex items-center gap-1.5';
-      // 更新脉冲点样式
-      const pulseSpan = document.createElement('span');
-      pulseSpan.className = 'w-2 h-2 rounded-full bg-red-500';
-      indicator.prepend(pulseSpan);
-    });
-}
-// 添加获取单个任务的函数
-function getAria2Task(gid) {
-  return sendAria2Request('aria2.tellStatus', [gid]);
-}
-function getAllAria2Tasks() {
-  const secret = document.getElementById('aria2secret').value;
-  const rpcUrl = document.getElementById('aria2url').value || 'http://localhost:6800/jsonrpc';
-
-  // 准备 RPC 请求
-  const multicallParams = [];
-
-  const addMethod = (methodName, params) => {
-    const methodCall = {
-      methodName: methodName,
-      params: params,
-    };
-    multicallParams.push(methodCall);
-  };
-
-
-  if (secret) {
-    addMethod("aria2.tellActive", [`token:${secret}`]);
-    addMethod("aria2.tellWaiting", [`token:${secret}`, [0, 1000]]);
-    addMethod("aria2.tellStopped", [`token:${secret}`, [0, 1000]]);
-  } else {
-    addMethod("aria2.tellActive", []);
-    addMethod("aria2.tellWaiting", [0, 1000]);
-    addMethod("aria2.tellStopped", [0, 1000]);
-  }
-  return fetch(rpcUrl, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      jsonrpc: '2.0',
-      id: Date.now().toString(),
-      method: 'system.multicall',
-      params: [multicallParams],
-    }),
-  })
-    .then(response => response.json())
-    .then(data => data.result)
-    .catch(error => {
-      console.error('获取任务时出错:', error);
-      return [];
-    });
-}
-
-// 发送HTTP请求给Aria2服务器
-function sendAria2Request(method, params = []) {
-  return new Promise((resolve, reject) => {
-    // 构建HTTP URL
-    const url = document.getElementById('aria2url').value || 'http://localhost:6800/jsonrpc';
-
-    // 添加密钥参数
-    if (aria2Config.secret) {
-      params.unshift(`token:${aria2Config.secret}`);
-    }
-
-    // 构建请求体
-    const requestId = Date.now().toString();
-    const requestBody = {
-      jsonrpc: '2.0',
-      method: method,
-      id: requestId,
-      params: params
-    };
-
-    // 发送HTTP POST请求
-    fetch(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify(requestBody)
-    })
-      .then(response => {
-        if (!response.ok) {
-          throw new Error(`HTTP错误，状态码: ${response.status}`);
-        }
-        return response.json();
-      })
-      .then(data => {
-        if (data.result !== undefined) {
-          resolve(data.result);
-        } else if (data.error) {
-          reject(new Error(data.error.message));
-        } else {
-          reject(new Error('未知响应格式'));
-        }
-      })
-      .catch(error => {
-        console.error('Aria2请求错误:', error);
-        reject(error);
-      });
-  });
+  return results.flatMap(([tasks]) => tasks);
 }
 
 // 创建下载项模板 
@@ -1479,7 +1257,7 @@ function convertTaskToDownloadItem(task) {
   if (task.files && task.files.length > 0) {
     if (task.files[0].path) {
       const path = task.files[0].path;
-      const parts = path.split('/');
+      const parts = path.split(/[\\/]/);
       filename = parts[parts.length - 1];
     }
 
@@ -1533,6 +1311,8 @@ function convertTaskToDownloadItem(task) {
     status_text = '错误';
   } else if (task.status === 'waiting') {
     status_text = '等待中';
+  } else if (task.status === 'removed') {
+    status_text = '已移除';
   }
 
   return {
@@ -1563,105 +1343,10 @@ function formatBytes(bytes, decimals = 2) {
   return parseFloat((bytes / Math.pow(k, i)).toFixed(dm)) + ' ' + sizes[i];
 }
 
-// 暂停下载
-function pauseDownload(gid) {
-  sendAria2Request('aria2.pause', [gid])
-    .then(() => renderDownloads())
-    .catch(error => console.error('暂停下载时出错:', error));
-}
-
-// 继续下载
-function resumeDownload(gid) {
-  sendAria2Request('aria2.unpause', [gid])
-    .then(() => renderDownloads())
-    .catch(error => console.error('继续下载时出错:', error));
-}
-
-// 删除下载
-function removeDownload(gid) {
-  getAria2Task(gid)
-    .then(task => {
-      if (task.status === 'active') {
-        //活动中任务 强制删除后状态为removed  需要再调用删除结果
-        forceRemoveActiveDownload(gid);
-      } else if (task.status === 'waiting' || task.status === 'paused') {
-        forceRemoveDownload(gid);
-      } else {
-        removeDownloadResult(gid);
-      }
-    })
-    .then(() => renderDownloads())
-    .catch(error => console.error('删除下载任务出错:', error));
-}
-
-function aria2RemoveDownload(gid) {
-  sendAria2Request('aria2.remove', [gid])
-    .then(() => renderDownloads())
-    .catch(error => console.error('删除下载时出错:', error));
-}
-// 删除下载
-function forceRemoveDownload(gid) {
-  sendAria2Request('aria2.forceRemove', [gid])
-    .then(() => renderDownloads())
-    .catch(error => console.error('删除下载时出错:', error));
-}
-// 删除下载
-function forceRemoveActiveDownload(gid) {
-  sendAria2Request('aria2.forceRemove', [gid])
-    .then(() => removeDownloadResult(gid))
-    .then(() => renderDownloads())
-    .catch(error => console.error('删除下载时出错:', error));
-}
-function removeDownloadResult(gid) {
-  sendAria2Request('aria2.removeDownloadResult', [gid])
-    .then(() => renderDownloads())
-    .catch(error => console.error('删除下载结果时出错:', error));
-}
-function purgeDownloadResult() {
-  sendAria2Request('aria2.purgeDownloadResult', [])
-    .then(() => renderDownloads())
-    .catch(error => console.error('清空下载结果出错:', error));
-}
-function getGlobalStat() {
-  return sendAria2Request('aria2.getGlobalStat', []);
-}
-// 重试下载
-function retryDownload(gid) {
-  // 先获取任务信息
-  getAria2Task(gid)
-    .then(task => {
-      if (task.files && task.files.length > 0 && task.files[0].uris && task.files[0].uris.length > 0) {
-        const url = task.files[0].uris[0].uri;
-        // 构建下载选项
-        const options = {
-        };
-        // 先删除旧任务
-        sendAria2Request('aria2.removeDownloadResult', [gid])
-          .then(() => {
-            // 添加新任务
-            addDownloadTask(url, options);
-          });
-      } else {
-        throw new Error('获取下载链接失败');
-      }
-    })
-    .then(() => renderDownloads())
-    .catch(error => console.error('重试下载时出错:', error));
-}
-
-// 打开下载文件夹
-function openDownloadFolder(gid) {
-  // 获取任务信息
-  return sendAria2Request('aria2.tellStatus', [gid])
-    .then(task => {
-      if (task.dir) {
-        // 如果在插件环境中，发送消息给background.js打开文件夹
-        if (chrome && chrome.runtime) {
-          chrome.runtime.sendMessage({
-            action: 'openFolder',
-            path: task.dir
-          });
-        }
-      }
-    });
+async function removeDownload(config, gid) {
+  const task = await requestAria2(config, 'aria2.tellStatus', [gid]);
+  if (['active', 'waiting', 'paused'].includes(task.status)) {
+    await stopAria2Task(config, gid);
+  }
+  await requestAria2(config, 'aria2.removeDownloadResult', [gid]);
 }
