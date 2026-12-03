@@ -1,9 +1,8 @@
 let aria2Config;
-let currentDownloadItems = {};
-let listRefresh;
-let refreshAgain = false;
+let listRefreshTimer;
+let listRefreshing = false;
 let configGeneration = 0;
-const pendingTaskActions = new Set();
+const downloadRows = new Map();
 
 document.addEventListener('DOMContentLoaded', async () => {
   setupEventListeners();
@@ -17,7 +16,6 @@ document.addEventListener('DOMContentLoaded', async () => {
   applySettings(initialConfig);
   fillSettingsForm(aria2Config);
 
-  setInterval(refreshMainPage, 1000);
   initHeartbeatChart();
   window.addEventListener('resize', () => {
     document.getElementById('downloadHeartbeat').style.height = '24px';
@@ -498,17 +496,17 @@ function setupEventListeners() {
   document.getElementById('settingsBtn').addEventListener('click', () => {
     document.getElementById('mainContent').classList.add('hidden');
     document.getElementById('settingsContent').classList.remove('hidden');
+    clearTimeout(listRefreshTimer);
   });
 
-  // 切换回主页面
-  document.getElementById('backToMain').addEventListener('click', () => {
+  const showDownloadList = () => {
     document.getElementById('settingsContent').classList.add('hidden');
     document.getElementById('mainContent').classList.remove('hidden');
-  });
-  document.getElementById('setBackToMain').addEventListener('click', () => {
-    document.getElementById('settingsContent').classList.add('hidden');
-    document.getElementById('mainContent').classList.remove('hidden');
-  });
+    scheduleDownloadRefresh();
+  };
+  document.getElementById('backToMain').addEventListener('click', showDownloadList);
+  document.getElementById('setBackToMain').addEventListener('click', showDownloadList);
+
   // 清空任务按钮
   document.getElementById('clearTasksBtn').addEventListener('click', clearAllTasks);
 
@@ -540,6 +538,7 @@ function setupEventListeners() {
 
   // 页面关闭前清除定时器
   window.addEventListener('beforeunload', function () {
+    clearTimeout(listRefreshTimer);
     clearInterval(speedMonitorInterval);
   });
 }
@@ -580,7 +579,7 @@ async function addNewDownloadTask() {
     urlInput.value = '';
     connectionInput.value = '5';
     priorityInput.value = '0';
-    void renderDownloads();
+    scheduleDownloadRefresh();
   } catch (error) {
     showErrorToast('添加失败：' + error.message);
   } finally {
@@ -619,295 +618,89 @@ async function clearAllTasks() {
     showErrorToast('清空失败：' + error.message);
   } finally {
     button.disabled = false;
-    void renderDownloads();
+    scheduleDownloadRefresh();
   }
 }
 
-function refreshMainPage() {
-  // 如果当前显示的是主页面，则刷新
-  if (!document.getElementById('mainContent').classList.contains('hidden')) {
-    renderDownloads(); // 重新渲染下载列表
-  }
-}
+const downloadStatus = {
+  active: { label: '下载中', progress: 'bg-blue-600', badge: 'bg-blue-100 text-blue-700 border-blue-200', highlight: '#e6f7ff' },
+  waiting: { label: '等待中', progress: 'bg-gray-600', badge: 'bg-gray-100 text-gray-700 border-gray-200', highlight: '#f9f0ff' },
+  paused: { label: '已暂停', progress: 'bg-amber-400', badge: 'bg-amber-100 text-amber-700 border-amber-200', highlight: '#fff7e6' },
+  complete: { label: '已完成', badge: 'bg-emerald-100 text-emerald-700 border-emerald-200', highlight: '#e6ffed' },
+  error: { label: '错误', badge: 'bg-red-100 text-red-700 border-red-200', highlight: '#fff1f0' },
+  removed: { label: '已移除' }
+};
 
-// 创建下载项元素 - 严格按照原始HTML样式和结构
-function createDownloadItemElement(item, template) {
-  try {
-    // 使用Mustache渲染模板
-    const rendered = Mustache.render(template, item);
-
-    // 创建临时容器以转换HTML字符串为DOM元素
-    const temp = document.createElement('div');
-    temp.innerHTML = rendered;
-
-    // 获取渲染后的DOM元素
-    const itemElement = temp.firstElementChild;
-    itemElement.setAttribute('data-gid', item.gid);
-    itemElement.setAttribute('data-status', item.status);
-
-    // 设置进度条颜色 - 严格按照原始样式
-    const progressBar = itemElement.querySelector('.progress-bar');
-    if (progressBar) {
-      // 移除所有可能的颜色类
-      progressBar.classList.remove('bg-blue-600', 'bg-amber-400', 'bg-gray-600');
-
-      // 根据状态添加正确的颜色类
-      switch (item.status) {
-        case 'active':
-          progressBar.classList.add('bg-blue-600');
-          break;
-        case 'paused':
-          progressBar.classList.add('bg-amber-400');
-          break;
-        case 'waiting':
-          progressBar.classList.add('bg-gray-600');
-          break;
-      }
-    }
-
-    // 为按钮添加gid属性和action属性
-    itemElement.querySelectorAll('button[title]').forEach(button => {
-      button.setAttribute('data-gid', item.gid);
-
-      // 根据title添加action属性
-      switch (button.title) {
-        case '暂停':
-          button.setAttribute('data-action', 'pause');
-          break;
-        case '继续':
-          button.setAttribute('data-action', 'resume');
-          break;
-        case '删除':
-          button.setAttribute('data-action', 'remove');
-          break;
-        case '打开文件夹':
-          button.setAttribute('data-action', 'open');
-          break;
-        case '重试':
-          button.setAttribute('data-action', 'retry');
-          break;
-      }
-    });
-
-    // 根据状态显示/隐藏特定元素
-    const statusElements = itemElement.querySelectorAll('[data-show-on]');
-    statusElements.forEach(element => {
-      const showOn = element.getAttribute('data-show-on').split(',');
-      if (!showOn.includes(item.status)) {
-        element.style.display = 'none';
-      }
-    });
-
-    // 设置状态标签样式 - 严格按照原始样式
-    const statusBadge = itemElement.querySelector('.status-badge');
-    if (statusBadge) {
-      // 移除所有可能的样式类
-      statusBadge.className = 'status-badge px-2 py-0.5 rounded-full';
-      // 确保状态文本被设置
-      statusBadge.textContent = item.status_text;
-      // 根据状态添加正确的样式类
-      switch (item.status) {
-        case 'active':
-          statusBadge.classList.add('bg-blue-100', 'text-blue-700', 'border', 'border-blue-200');
-          break;
-        case 'paused':
-          statusBadge.classList.add('bg-amber-100', 'text-amber-700', 'border', 'border-amber-200');
-          break;
-        case 'waiting':
-          statusBadge.classList.add('bg-gray-100', 'text-gray-700', 'border', 'border-gray-200');
-          break;
-        case 'error':
-          statusBadge.classList.add('bg-red-100', 'text-red-700', 'border', 'border-red-200');
-          break;
-        case 'complete':
-          statusBadge.classList.add('bg-emerald-100', 'text-emerald-700', 'border', 'border-emerald-200');
-          break;
-      }
-    }
-
-
-    // 设置状态标签样式 - 严格按照原始样式
-    const statusBadge1 = itemElement.querySelector('.status-badge-other');
-    if (statusBadge1) {
-      // 移除所有可能的样式类
-      statusBadge1.className = 'status-badge-other px-2 py-0.5 rounded-full';
-      // 确保状态文本被设置
-      statusBadge1.textContent = item.status_text;
-      // 根据状态添加正确的样式类
-      switch (item.status) {
-        case 'active':
-          statusBadge1.classList.add('bg-blue-100', 'text-blue-700', 'border', 'border-blue-200');
-          break;
-        case 'paused':
-          statusBadge1.classList.add('bg-amber-100', 'text-amber-700', 'border', 'border-amber-200');
-          break;
-        case 'waiting':
-          statusBadge1.classList.add('bg-gray-100', 'text-gray-700', 'border', 'border-gray-200');
-          break;
-        case 'error':
-          statusBadge1.classList.add('bg-red-100', 'text-red-700', 'border', 'border-red-200');
-          break;
-        case 'complete':
-          statusBadge1.classList.add('bg-emerald-100', 'text-emerald-700', 'border', 'border-emerald-200');
-          break;
-      }
-    }
-
-    // 添加淡入动画
-    itemElement.style.opacity = '0';
-    itemElement.style.transition = 'opacity 0.3s ease';
-
-    // 确保动画有效果
-    setTimeout(() => {
-      itemElement.style.opacity = '1';
-    }, 10);
-
-    return itemElement;
-  } catch (error) {
-    console.error('创建下载项元素时出错:', error);
-    return document.createElement('div'); // 返回空元素防止错误
-  }
-}
-
-
-
-// 更新下载列表UI - 智能更新仅变动部分
-function updateDownloadListUI(downloadItems) {
+function updateDownloadList(tasks) {
   const container = document.getElementById('download-list');
-  if (!container) {
-    console.error('找不到下载列表容器元素');
-    return;
-  }
+  const template = document.getElementById('download-item-template');
+  const seen = new Set();
 
-  // 设置容器样式
-  container.className = 'space-y-3';
+  for (const task of tasks) {
+    const gid = task.gid;
+    if (seen.has(gid)) continue;
+    seen.add(gid);
 
-  // 处理空列表情况
-  if (!downloadItems || downloadItems.length === 0) {
-    showEmptyList(container);
-    currentDownloadItems = {};
-    return;
-  }
-
-  // 如果是首次加载或从空状态转为有数据，清空容器
-  if (Object.keys(currentDownloadItems).length === 0 || container.querySelector('.empty-list')) {
-    container.innerHTML = '';
-  }
-
-  // 获取或创建模板
-  let template = document.getElementById('download-item-template');
-  if (!template) {
-    createDownloadItemTemplate();
-    template = document.getElementById('download-item-template');
-  }
-  const templateHTML = template.innerHTML;
-
-  // 跟踪已处理的项目
-  const processedItems = {};
-  // 处理每个下载项
-  downloadItems.forEach(item => {
-    const gid = item.gid;
-    processedItems[gid] = true;
-
-    // 检查项目是否已存在
-    const existingElement = container.querySelector(`[data-gid="${CSS.escape(gid)}"]`);
-    // 如果项目已存在，检查是否需要更新
-    if (existingElement && pendingTaskActions.has(gid)) return;
-    if (existingElement) {
-      // 更新现有元素
-      updateSingleDownloadItem(existingElement, item, templateHTML);
-
-    } else {
-      // 创建新元素
-      createAndAppendNewItem(container, item, templateHTML);
+    let row = downloadRows.get(gid);
+    if (!row) {
+      const element = template.content.firstElementChild.cloneNode(true);
+      element.dataset.gid = gid;
+      row = {
+        element,
+        fields: element.querySelectorAll('[data-field]'),
+        statusSections: element.querySelectorAll('[data-show-on]'),
+        badges: element.querySelectorAll('.status-badge'),
+        progressBar: element.querySelector('.progress-bar')
+      };
+      downloadRows.set(gid, row);
+      container.append(element);
     }
-
-    currentDownloadItems[gid] = {
-      gid: item.gid,
-      status: item.status,
-      filename: item.filename,
-      url: item.url,
-      progress: item.progress,
-      total: item.total,
-      downloaded: item.downloaded,
-      speed: item.speed,
-      error_message: item.error_message
-    };
-  });
-  // 移除不再存在的项目
-  removeObsoleteItems(container, processedItems);
-}
-// 更新单个下载项
-function updateSingleDownloadItem(existingElement, item, templateHTML) {
-  const gid = item.gid;
-  const currentItem = currentDownloadItems[gid];
-
-  if (needsUpdate(currentItem, item)) {
-    // // 创建新元素
-    const newElement = createDownloadItemElement(item, templateHTML);
-    // 替换现有元素
-    existingElement.parentNode.replaceChild(newElement, existingElement);
-    // 高亮显示变化
-    if (currentItem && currentItem.status !== item.status) {
-      newElement.style.transition = 'background-color 0.5s ease';
-
-      // 根据新状态选择高亮颜色
-      let highlightColor;
-      switch (item.status) {
-        case 'active':
-          highlightColor = '#e6f7ff';
-          break;
-        case 'waiting':
-          highlightColor = '#f9f0ff';  // Light purple for waiting status
-          break;
-        case 'complete':
-          highlightColor = '#e6ffed';
-          break;
-        case 'paused':
-          highlightColor = '#fff7e6';
-          break;
-        case 'error':
-          highlightColor = '#fff1f0';
-          break;
-        default:
-          highlightColor = '#f0f9ff';
-      }
-
-      newElement.style.backgroundColor = highlightColor;
-
-      // 恢复原始背景色
-      setTimeout(() => {
-        newElement.style.backgroundColor = '';
-      }, 800);
-    }
+    updateDownloadRow(row, task);
   }
-}
 
-function createAndAppendNewItem(container, item, templateHTML) {
-  container.appendChild(createDownloadItemElement(item, templateHTML));
-}
-
-function removeObsoleteItems(container, processedItems) {
-  for (const gid of Object.keys(currentDownloadItems)) {
-    if (!processedItems[gid]) {
-      container.querySelector(`[data-gid="${CSS.escape(gid)}"]`)?.remove();
-      delete currentDownloadItems[gid];
-    }
+  for (const [gid, row] of downloadRows) {
+    if (seen.has(gid)) continue;
+    row.element.remove();
+    downloadRows.delete(gid);
   }
+  document.getElementById('emptyDownloadList').hidden = downloadRows.size > 0;
 }
 
-function needsUpdate(oldItem, newItem) {
-  return !oldItem || Object.keys(oldItem).some(key => oldItem[key] !== newItem[key]);
+function updateDownloadRow(row, task) {
+  const item = convertTaskToDownloadItem(task);
+  for (const field of row.fields) {
+    const value = item[field.dataset.field];
+    if (field.textContent !== value) field.textContent = value;
+  }
+
+  const width = item.progress + '%';
+  if (row.progressBar.style.width !== width) row.progressBar.style.width = width;
+
+  const previous = row.element.dataset.status;
+  if (previous === task.status) return;
+  row.element.dataset.status = task.status;
+  for (const section of row.statusSections) {
+    section.hidden = !section.dataset.showOn.split(',').includes(task.status);
+  }
+
+  const style = downloadStatus[task.status] || {};
+  row.progressBar.className = 'h-full rounded-full progress-bar ' + (style.progress || '');
+  for (const badge of row.badges) {
+    badge.className = 'status-badge px-2 py-0.5 rounded-full border ' + (style.badge || '');
+  }
+  if (previous) {
+    row.element.animate([{ backgroundColor: style.highlight || '#f0f9ff' }, { backgroundColor: 'white' }], 800);
+  }
 }
 
 async function handleDownloadItemAction(event) {
-  const target = event.target.closest('button[data-action]');
-  const gid = target?.dataset.gid;
-  const config = aria2Config;
-  if (!gid || !config || pendingTaskActions.has(gid)) return;
+  const button = event.target.closest('button[data-action]');
+  if (!button || button.disabled || !aria2Config) return;
 
-  const action = target.dataset.action;
-  const item = target.closest('div[data-gid]');
+  const item = button.closest('[data-gid]');
+  const { gid } = item.dataset;
+  const { action } = button.dataset;
+  const config = aria2Config;
   const overlay = document.createElement('div');
   overlay.className = 'absolute inset-0 bg-black/10 flex items-center justify-center rounded-lg z-10';
   overlay.setAttribute('role', 'status');
@@ -917,7 +710,6 @@ async function handleDownloadItemAction(event) {
   item.appendChild(overlay);
   const buttons = item.querySelectorAll('button');
   buttons.forEach(button => { button.disabled = true; });
-  pendingTaskActions.add(gid);
 
   try {
     switch (action) {
@@ -943,8 +735,7 @@ async function handleDownloadItemAction(event) {
     overlay.remove();
     item.style.position = originalPosition;
     buttons.forEach(button => { button.disabled = false; });
-    pendingTaskActions.delete(gid);
-    void renderDownloads();
+    scheduleDownloadRefresh();
   }
 }
 
@@ -967,44 +758,34 @@ function showErrorToast(message) {
   }, 3000);
 }
 
+function scheduleDownloadRefresh(delay = 0) {
+  clearTimeout(listRefreshTimer);
+  if (listRefreshing || !aria2Config || document.getElementById('mainContent').classList.contains('hidden')) return;
+  listRefreshTimer = setTimeout(refreshDownloads, delay);
+}
 
-
-
-
-function renderDownloads() {
-  if (!aria2Config) return;
-  if (listRefresh) {
-    refreshAgain = true;
-    return listRefresh;
-  }
-
-  const config = aria2Config;
+async function refreshDownloads() {
+  listRefreshing = true;
   const generation = configGeneration;
-  const container = document.getElementById('download-list');
   const status = document.getElementById('downloadListStatus');
-  if (!container.children.length) status.textContent = '加载中…';
+  const empty = document.getElementById('emptyDownloadList');
+  if (!downloadRows.size && empty.hidden && !status.textContent) status.textContent = '加载中…';
 
-  listRefresh = getAllAria2Tasks(config)
-    .then(tasks => {
-      if (generation !== configGeneration) return;
-      status.textContent = '';
-      updateConnectionIndicator(true);
-      updateDownloadListUI(tasks.map(convertTaskToDownloadItem));
-    })
-    .catch(() => {
-      if (generation === configGeneration) {
-        status.textContent = '无法获取下载任务，正在重试';
-        updateConnectionIndicator(false);
-      }
-    })
-    .finally(() => {
-      listRefresh = undefined;
-      if (refreshAgain) {
-        refreshAgain = false;
-        void renderDownloads();
-      }
-    });
-  return listRefresh;
+  try {
+    const tasks = await getAllAria2Tasks(aria2Config);
+    if (generation !== configGeneration) return;
+    status.textContent = '';
+    updateConnectionIndicator(true);
+    updateDownloadList(tasks);
+  } catch {
+    if (generation !== configGeneration) return;
+    empty.hidden = true;
+    status.textContent = '无法获取下载任务，正在重试';
+    updateConnectionIndicator(false);
+  } finally {
+    listRefreshing = false;
+    scheduleDownloadRefresh(generation === configGeneration ? 1000 : 0);
+  }
 }
 
 async function sendTaskMessage(action, payload) {
@@ -1018,11 +799,13 @@ function applySettings(config) {
   aria2Config = config;
   if (connectionChanged) {
     ++configGeneration;
-    currentDownloadItems = {};
+    downloadRows.clear();
     document.getElementById('download-list').replaceChildren();
+    document.getElementById('emptyDownloadList').hidden = true;
+    document.getElementById('downloadListStatus').textContent = '';
     speedHistory = [0];
     lastBadgeCount = undefined;
-    void renderDownloads();
+    scheduleDownloadRefresh();
   }
 }
 
@@ -1100,10 +883,11 @@ function updateConnectionIndicator(connected) {
 }
 
 async function getAllAria2Tasks(config) {
+  const keys = ['gid', 'status', 'files', 'totalLength', 'completedLength', 'downloadSpeed', 'errorCode', 'errorMessage'];
   const methods = [
-    { methodName: 'aria2.tellActive', params: withAria2Token(config, []) },
-    { methodName: 'aria2.tellWaiting', params: withAria2Token(config, [0, 1000]) },
-    { methodName: 'aria2.tellStopped', params: withAria2Token(config, [0, 1000]) }
+    { methodName: 'aria2.tellActive', params: withAria2Token(config, [keys]) },
+    { methodName: 'aria2.tellWaiting', params: withAria2Token(config, [0, 1000, keys]) },
+    { methodName: 'aria2.tellStopped', params: withAria2Token(config, [0, 1000, keys]) }
   ];
   const results = await requestAria2(config, 'system.multicall', [methods]);
   if (!Array.isArray(results) || results.length !== methods.length ||
@@ -1111,141 +895,6 @@ async function getAllAria2Tasks(config) {
     throw new Error('Aria2 未返回完整的任务列表');
   }
   return results.flatMap(([tasks]) => tasks);
-}
-
-// 创建下载项模板 
-function createDownloadItemTemplate() {
-  // 创建模板元素
-  const template = document.createElement('template');
-  template.id = 'download-item-template';
-
-  // 设置模板HTML内容
-  template.innerHTML = `
-    <div class="p-4 bg-white rounded-lg border border-gray-200 shadow-sm hover:shadow-md transition-shadow">
-      <div class="flex justify-between items-start mb-2">
-        <div class="truncate flex-1 pr-2">
-          <h3 class="font-medium truncate text-gray-800">{{filename}}</h3>
-          <p class="text-xs text-gray-500 mt-0.5 truncate">{{url}}</p>
-        </div>
-        <div class="flex items-center gap-1">
-          <!-- 状态特定按钮 - 将根据状态显示/隐藏 -->
-          <!-- active状态 - 显示暂停按钮 -->
-          <button class="action-btn p-1.5 rounded-lg hover:bg-gray-100 transition-all" data-show-on="active,waiting"
-            title="暂停">
-            <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none"
-              stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"
-              class="w-4 h-4 text-gray-600">
-              <rect x="6" y="4" width="4" height="16"></rect>
-              <rect x="14" y="4" width="4" height="16"></rect>
-            </svg>
-          </button>
-
-          <!-- paused状态 - 显示继续按钮 -->
-          <button class="action-btn p-1.5 rounded-lg hover:bg-gray-100 transition-all" data-show-on="paused"
-            title="继续">
-            <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none"
-              stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"
-              class="w-4 h-4 text-gray-600">
-              <polygon points="5 3 19 12 5 21 5 3"></polygon>
-            </svg>
-          </button>
-
-          <!-- complete状态 - 显示文件夹按钮 -->
-          <button class="action-btn p-1.5 rounded-lg hover:bg-gray-100 transition-all" data-show-on="complete"
-            title="打开文件夹">
-            <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none"
-              stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"
-              class="w-4 h-4 text-gray-600">
-              <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
-            </svg>
-          </button>
-
-          <!-- error状态 - 显示重试按钮 -->
-          <button class="action-btn p-1.5 rounded-lg hover:bg-gray-100 transition-all" data-show-on="error"
-            title="重试">
-            <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none"
-              stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"
-              class="w-4 h-4 text-gray-600">
-              <path d="M21 2v6h-6"></path>
-              <path d="M3 12a9 9 0 0 1 15-6.7L21 8"></path>
-              <path d="M3 22v-6h6"></path>
-              <path d="M21 12a9 9 0 0 1-15 6.7L3 16"></path>
-            </svg>
-          </button>
-
-          <!-- 所有状态都有删除按钮 -->
-          <button class="p-1.5 rounded-lg hover:bg-gray-100 transition-all" title="删除">
-            <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none"
-              stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"
-              class="w-4 h-4 text-gray-600">
-              <path d="M3 6h18"></path>
-              <path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"></path>
-              <path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"></path>
-            </svg>
-          </button>
-        </div>
-      </div>
-
-      <!-- 进度信息部分 - 对于active、paused、waiting状态显示 -->
-      <div class="progress-container mt-2" data-show-on="active,paused,waiting">
-        <div class="w-full h-1.5 bg-gray-200 rounded-full overflow-hidden">
-          <!-- 进度条颜色根据状态变化 -->
-          <div class="h-full rounded-full progress-bar" style="width: {{progress}}%"></div>
-        </div>
-        <div class="flex justify-between mt-2 text-xs text-gray-500">
-          <div>{{downloaded}} / {{total}} ({{progress}}%)</div>
-          <div class="flex items-center gap-1" data-show-on="active">
-            <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none"
-              stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"
-              class="w-3 h-3 text-gray-500">
-              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-              <polyline points="7 10 12 15 17 10"></polyline>
-              <line x1="12" y1="15" x2="12" y2="3"></line>
-            </svg>
-            <span>{{speed}}/s</span>
-          </div>
-          <div class="flex items-center gap-1" data-show-on="paused,waiting">
-            <span class="status-badge px-2 py-0.5 rounded-full" data-show-on="{{status}}" data-status="{{status}}">{{status_text}}</span>
-          </div>         
-        </div>
-      </div>
-
-      <!-- 状态信息部分 - 对于complete、error、waiting状态显示 -->
-      <div class="status-container flex justify-between mt-2 text-xs text-gray-500"
-        data-show-on="complete,error">
-        <div data-show-on="complete">{{filesize}}</div>
-        <div data-show-on="error">{{error_message}}</div>
-        <div data-show-on="waiting">排队等待中...</div>
-        <div class="flex items-center gap-1.5">
-          <!-- 状态标签 - 根据状态显示不同样式 -->
-          <span class="status-badge-other px-2 py-0.5 rounded-full" data-show-on="{{status}}" data-status="{{status}}">{{status_text}}</span>
-        </div>
-      </div>
-    </div>
-  `;
-
-  // 添加到文档中
-  document.body.appendChild(template);
-
-  return template;
-}
-
-
-// 显示空列表
-function showEmptyList(container) {
-  if (!container.querySelector('.empty-list')) {
-    container.innerHTML = `
-      <div class="flex items-center justify-center h-24 p-2 rounded-lg bg-gray-50 empty-list">
-        <div class="text-center">
-          <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" class="w-8 h-8 text-gray-300 mx-auto mb-2">
-            <path d="M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242"></path>
-            <path d="M12 12v9"></path><path d="m8 17 4 4 4-4"></path>
-          </svg>
-          <p class="text-gray-500 text-sm">暂无下载任务</p>
-        </div>
-      </div>
-    `;
-  }
 }
 
 // 将Aria2任务数据转换为前端显示格式
@@ -1275,7 +924,6 @@ function convertTaskToDownloadItem(task) {
   let downloaded = '0 B';
   let total = '未知';
   let speed = '0 B';
-  let status_text = '未知';
   if (task.completedLength && task.totalLength) {
     const completedLength = parseInt(task.completedLength);
     const totalLength = parseInt(task.totalLength);
@@ -1301,31 +949,14 @@ function convertTaskToDownloadItem(task) {
     }
   }
 
-  if (task.status === 'active') {
-    status_text = '下载中';
-  } else if (task.status === 'complete') {
-    status_text = '已完成';
-  } else if (task.status === 'paused') {
-    status_text = '已暂停';
-  } else if (task.status === 'error') {
-    status_text = '错误';
-  } else if (task.status === 'waiting') {
-    status_text = '等待中';
-  } else if (task.status === 'removed') {
-    status_text = '已移除';
-  }
-
   return {
-    gid: task.gid,
-    filename: filename,
-    url: url,
-    status: task.status,
-    status_text: status_text,
-    progress: progress,
-    downloaded: downloaded,
-    total: total,
-    speed: speed,
-    error_message: errorMessage.slice(0, 40),
+    filename,
+    url,
+    progress,
+    progressText: downloaded + ' / ' + total + ' (' + progress + '%)',
+    speed: speed + '/s',
+    statusText: downloadStatus[task.status]?.label || '未知',
+    errorMessage: errorMessage.slice(0, 40),
     filesize: total
   };
 }
