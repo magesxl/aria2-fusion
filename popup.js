@@ -1,8 +1,6 @@
 let aria2Config;
-let listRefreshTimer;
-let listRefreshing = false;
-let configGeneration = 0;
 const downloadRows = new Map();
+const downloadList = createDownloadList({ render: renderDownloadSnapshot });
 
 document.addEventListener('DOMContentLoaded', async () => {
   setupEventListeners();
@@ -37,7 +35,6 @@ let heartbeatChart; // 图表对象
 let speedHistory = [0]; // 历史速度数据，初始化为一个点
 let speedMonitorInterval; // 定时器ID
 let speedRequestPending = false;
-let lastBadgeCount;
 const MAX_DATA_POINTS = 30; // 数据点数量
 let clickTooltip = null; // 点击提示元素
 
@@ -317,17 +314,17 @@ function startSpeedMonitoring() {
 function updateDownloadSpeed() {
   if (speedRequestPending) return;
   speedRequestPending = true;
-  const generation = configGeneration;
-  requestAria2(aria2Config, 'aria2.getGlobalStat')
+  const config = aria2Config;
+  const observedAt = performance.timeOrigin + performance.now();
+  requestAria2(config, 'aria2.getGlobalStat')
     .then(task => {
-      if (generation !== configGeneration) return;
-      const count = getPendingDownloadCount(task);
-      if (Number.isSafeInteger(count) && count !== lastBadgeCount) {
-        lastBadgeCount = count;
-        sendTaskMessage('refreshBadge').catch(() => {
-          if (generation === configGeneration) lastBadgeCount = undefined;
-        });
-      }
+      if (!sameAria2Connection(config, aria2Config)) return;
+      void chrome.runtime.sendMessage({
+        action: 'observeBadge',
+        connection: { rpcUrl: config.rpcUrl, secret: config.secret },
+        count: getPendingDownloadCount(task),
+        observedAt
+      }).catch(() => {});
       // 获取下载速度 (字节/秒)
       const downloadSpeed = parseInt(task.downloadSpeed);
 
@@ -342,7 +339,7 @@ function updateDownloadSpeed() {
       // 更新图表显示
       updateHeartbeatChart(downloadSpeed);
     }).catch(() => {
-      if (generation !== configGeneration) return;
+      if (!sameAria2Connection(config, aria2Config)) return;
 
       // 错误时也添加数据点(0)以保持图表连续性
       if (speedHistory.length > 0) {
@@ -496,13 +493,13 @@ function setupEventListeners() {
   document.getElementById('settingsBtn').addEventListener('click', () => {
     document.getElementById('mainContent').classList.add('hidden');
     document.getElementById('settingsContent').classList.remove('hidden');
-    clearTimeout(listRefreshTimer);
+    downloadList.setVisible(false);
   });
 
   const showDownloadList = () => {
     document.getElementById('settingsContent').classList.add('hidden');
     document.getElementById('mainContent').classList.remove('hidden');
-    scheduleDownloadRefresh();
+    downloadList.setVisible(true);
   };
   document.getElementById('backToMain').addEventListener('click', showDownloadList);
   document.getElementById('setBackToMain').addEventListener('click', showDownloadList);
@@ -538,7 +535,7 @@ function setupEventListeners() {
 
   // 页面关闭前清除定时器
   window.addEventListener('beforeunload', function () {
-    clearTimeout(listRefreshTimer);
+    downloadList.setVisible(false);
     clearInterval(speedMonitorInterval);
   });
 }
@@ -554,6 +551,8 @@ function toggleAdvancedOptions() {
 }
 
 async function addNewDownloadTask() {
+  const config = aria2Config;
+  if (!config) return;
   const urlInput = document.getElementById('downloadUrl');
   const connectionInput = document.getElementById('connections');
   const priorityInput = document.getElementById('downloadPriority');
@@ -571,7 +570,7 @@ async function addNewDownloadTask() {
 
   confirmButton.disabled = true;
   try {
-    await sendTaskMessage('addDownload', {
+    await sendTaskCommand(config, 'add', {
       url,
       options: { maxConnectionPerServer: connections, priority: priorityInput.value }
     });
@@ -579,7 +578,7 @@ async function addNewDownloadTask() {
     urlInput.value = '';
     connectionInput.value = '5';
     priorityInput.value = '0';
-    scheduleDownloadRefresh();
+    downloadList.refresh();
   } catch (error) {
     showErrorToast('添加失败：' + error.message);
   } finally {
@@ -593,32 +592,16 @@ async function clearAllTasks() {
   const button = document.getElementById('clearTasksBtn');
   button.disabled = true;
   try {
-    // 先收集整个等待队列，避免删除后分页偏移改变。
-    const active = await requestAria2(config, 'aria2.tellActive', [['gid']]);
-    const waiting = [];
-    const pageSize = 1000;
-    for (let offset = 0; ; offset += pageSize) {
-      const page = await requestAria2(config, 'aria2.tellWaiting', [offset, pageSize, ['gid']]);
-      waiting.push(...page);
-      if (page.length < pageSize) break;
-    }
-
-    const tasks = [...new Set([...waiting, ...active].map(task => task.gid))];
-    let failures = 0;
-    for (const gid of tasks) {
-      try {
-        await stopAria2Task(config, gid);
-      } catch {
-        failures++;
-      }
-    }
-    await requestAria2(config, 'aria2.purgeDownloadResult');
-    if (failures) showErrorToast('还有 ' + failures + ' 个任务无法停止');
+    const { failedGids, historyCleared } = await sendTaskCommand(config, 'clear');
+    const warnings = [];
+    if (failedGids.length) warnings.push('还有 ' + failedGids.length + ' 个任务无法停止');
+    if (!historyCleared) warnings.push('任务历史清除失败');
+    if (warnings.length) showErrorToast(warnings.join('，'));
   } catch (error) {
     showErrorToast('清空失败：' + error.message);
   } finally {
     button.disabled = false;
-    scheduleDownloadRefresh();
+    downloadList.refresh();
   }
 }
 
@@ -712,22 +695,9 @@ async function handleDownloadItemAction(event) {
   buttons.forEach(button => { button.disabled = true; });
 
   try {
-    switch (action) {
-      case 'pause':
-        await requestAria2(config, 'aria2.pause', [gid]);
-        break;
-      case 'resume':
-        await requestAria2(config, 'aria2.unpause', [gid]);
-        break;
-      case 'remove':
-        await removeDownload(config, gid);
-        break;
-      case 'open':
-        await sendTaskMessage('openFolder', { gid });
-        break;
-      case 'retry':
-        await sendTaskMessage('retryDownload', { gid });
-        break;
+    const result = await sendTaskCommand(config, action, { gid });
+    if (action === 'retry' && !result.oldResultRemoved) {
+      showErrorToast('已创建重试任务，但无法清除旧记录');
     }
   } catch (error) {
     showErrorToast('操作失败：' + error.message);
@@ -735,7 +705,7 @@ async function handleDownloadItemAction(event) {
     overlay.remove();
     item.style.position = originalPosition;
     buttons.forEach(button => { button.disabled = false; });
-    scheduleDownloadRefresh();
+    downloadList.refresh();
   }
 }
 
@@ -758,54 +728,43 @@ function showErrorToast(message) {
   }, 3000);
 }
 
-function scheduleDownloadRefresh(delay = 0) {
-  clearTimeout(listRefreshTimer);
-  if (listRefreshing || !aria2Config || document.getElementById('mainContent').classList.contains('hidden')) return;
-  listRefreshTimer = setTimeout(refreshDownloads, delay);
-}
-
-async function refreshDownloads() {
-  listRefreshing = true;
-  const generation = configGeneration;
+function renderDownloadSnapshot({ state, tasks }) {
   const status = document.getElementById('downloadListStatus');
   const empty = document.getElementById('emptyDownloadList');
-  if (!downloadRows.size && empty.hidden && !status.textContent) status.textContent = '加载中…';
 
-  try {
-    const tasks = await getAllAria2Tasks(aria2Config);
-    if (generation !== configGeneration) return;
-    status.textContent = '';
-    updateConnectionIndicator(true);
-    updateDownloadList(tasks);
-  } catch {
-    if (generation !== configGeneration) return;
+  if (state === 'loading') {
+    updateDownloadList([]);
+    empty.hidden = true;
+    status.textContent = '加载中…';
+  } else if (state === 'error') {
     empty.hidden = true;
     status.textContent = '无法获取下载任务，正在重试';
     updateConnectionIndicator(false);
-  } finally {
-    listRefreshing = false;
-    scheduleDownloadRefresh(generation === configGeneration ? 1000 : 0);
+  } else {
+    updateDownloadList(tasks);
+    status.textContent = '';
+    updateConnectionIndicator(true);
   }
 }
 
-async function sendTaskMessage(action, payload) {
-  const response = await chrome.runtime.sendMessage({ action, ...payload });
+async function sendTaskCommand(config, command, payload) {
+  const { rpcUrl, secret } = config;
+  const response = await chrome.runtime.sendMessage({
+    action: 'taskCommand',
+    command,
+    connection: { rpcUrl, secret },
+    ...payload
+  });
   if (!response?.success) throw new Error(response?.error || '后台未返回操作结果');
   return response.result;
 }
 
 function applySettings(config) {
-  const connectionChanged = aria2Config?.rpcUrl !== config.rpcUrl || aria2Config?.secret !== config.secret;
+  const connectionChanged = !sameAria2Connection(aria2Config, config);
   aria2Config = config;
   if (connectionChanged) {
-    ++configGeneration;
-    downloadRows.clear();
-    document.getElementById('download-list').replaceChildren();
-    document.getElementById('emptyDownloadList').hidden = true;
-    document.getElementById('downloadListStatus').textContent = '';
     speedHistory = [0];
-    lastBadgeCount = undefined;
-    scheduleDownloadRefresh();
+    downloadList.setConnection(config);
   }
 }
 
@@ -880,21 +839,6 @@ function updateConnectionIndicator(connected) {
   indicator.className = 'px-3 py-1 rounded-full text-xs font-medium border flex items-center gap-1.5 ' +
     (connected ? 'bg-emerald-100 text-emerald-700 border-emerald-200' : 'bg-red-100 text-red-700 border-red-200');
   indicator.replaceChildren(dot, label);
-}
-
-async function getAllAria2Tasks(config) {
-  const keys = ['gid', 'status', 'files', 'totalLength', 'completedLength', 'downloadSpeed', 'errorCode', 'errorMessage'];
-  const methods = [
-    { methodName: 'aria2.tellActive', params: withAria2Token(config, [keys]) },
-    { methodName: 'aria2.tellWaiting', params: withAria2Token(config, [0, 1000, keys]) },
-    { methodName: 'aria2.tellStopped', params: withAria2Token(config, [0, 1000, keys]) }
-  ];
-  const results = await requestAria2(config, 'system.multicall', [methods]);
-  if (!Array.isArray(results) || results.length !== methods.length ||
-      results.some(result => !Array.isArray(result) || !Array.isArray(result[0]))) {
-    throw new Error('Aria2 未返回完整的任务列表');
-  }
-  return results.flatMap(([tasks]) => tasks);
 }
 
 // 将Aria2任务数据转换为前端显示格式
@@ -972,12 +916,4 @@ function formatBytes(bytes, decimals = 2) {
   const i = Math.floor(Math.log(bytes) / Math.log(k));
 
   return parseFloat((bytes / Math.pow(k, i)).toFixed(dm)) + ' ' + sizes[i];
-}
-
-async function removeDownload(config, gid) {
-  const task = await requestAria2(config, 'aria2.tellStatus', [gid]);
-  if (['active', 'waiting', 'paused'].includes(task.status)) {
-    await stopAria2Task(config, gid);
-  }
-  await requestAria2(config, 'aria2.removeDownloadResult', [gid]);
 }

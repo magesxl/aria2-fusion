@@ -35,8 +35,13 @@ Aria2 Fusion 是一款以浏览器扩展形式呈现的现代风格 Aria2 下载
 ## 项目结构
 ```plaintext
 aria2-fusion/
-├── background.js         # 后台服务脚本，监听浏览器下载请求、右键菜单点击事件、弹出窗口的消息。
-├── aria2.js               # 后台和弹出窗口共用的设置与 RPC 请求。
+├── background.js         # 注册 Chrome 事件与弹窗消息，协调后台模块。
+├── aria2.js               # 后台和弹窗共用的设置与 RPC 请求。
+├── aria2-tasks.js         # 在指定连接上创建、暂停、删除、重试和批量清理任务。
+├── download-source.js    # 探测下载地址、文件名与 HTTP Range 支持。
+├── download-handoff.js   # 将 Chrome 下载接管到 aria2，处理并发事件和失败补偿。
+├── badge-updates.js      # 合并后台刷新与弹窗统计，更新工具栏徽章。
+├── download-list.js      # 读取任务快照，调度刷新并保留上次读取结果。
 ├── popup.js              # 控制弹出窗口的逻辑。
 ├── manifest.json         # Chrome扩展的清单文件，定义了扩展的基本信息
 ├── LICENSE               # 项目的许可证文件，规定了项目代码的使用、修改和分发规则。
@@ -45,7 +50,7 @@ aria2-fusion/
 ├── tailwind.min.css      # 压缩后的Tailwind CSS文件，用于为项目提供样式支持。
 ├── .git/                 # Git版本控制系统的文件夹，包含项目的版本控制信息。
 ├── js/                   # 存放JavaScript库文件的文件夹
-│   ├── mustache.min.js   # Mustache模板引擎的压缩文件，用于在项目中处理模板渲染。
+│   ├── mustache.min.js   # 早期版本使用的模板库。
 │   └── chart.umd.js      # Chart.js图表库的UMD版本文件，用于在项目中创建和展示图表。
 ├── icons/                # 存放项目图标文件的文件夹，包含不同尺寸的图标（如16x16、32x32等）。
 └── svg/                  # 存放SVG图标文件的文件夹，可能用于页面中的图标展示。
@@ -64,72 +69,22 @@ aria2-fusion/
    部分网站Rang响应有问题 响应支持Rang下载 但实际不支持 会导致下载文件有问题
    --max-connection-per-server 用于设置从 单个服务器 下载时，aria2 可以建立的最大并发连接数
    默认情况下，aria2 的 --max-connection-per-server 值为 1，即每个服务器只使用一个连接。
--  判断支持支持Rang下载
-   HEAD 请求用于初步检查服务器是否 声称 支持 Range 请求（通过 Accept-Ranges 头）。
-   GET 请求（带有 Range 头）用于实际验证服务器是否能正确处理 Range 请求。 这是更可靠的判断方法。验证时, 先HEAD请求, 再GET请求.
-   只有通过实际的 GET Range 请求，我们才能确保服务器真正支持 Range 请求，而不仅仅是表面上支持。
+-  扩展使用短 Range GET 跟随下载重定向，并从 `Content-Range` 读取文件总大小。首个请求确认文件可匿名下载后，如果后续分片验证失败，aria2 会使用单连接。
    max-connection-per-server：控制每个服务器的最大连接数。
    split：控制文件分块下载的最大数量。
    如果服务器不支持分片下载，必须将这两个参数设置为 1，否则会导致下载文件有问题 。 
 -  自动接管使用匿名请求确认下载链接。依赖浏览器登录状态的任务由浏览器继续下载。手动发送这类链接时，可在 aria2 端通过 `--load-cookies` 提供 Cookie。
+-  GitHub Release 的附件探测发生网络错误时，扩展会让 aria2 先尝试已签名的附件地址。确认总大小一致并收到数据后再取消 Chrome 下载。
 
 
-## aria2 前端任务状态同步逻辑流程图
+## 任务状态同步
 
-本流程图用于描述 aria2 前端任务刷新机制的核心逻辑，涵盖两个主要输入源：
+- 弹窗显示任务列表时串行读取任务快照。操作在查询途中完成时，当前请求结束后立即补刷。切换连接会取消旧查询，断线时保留上次成功的列表。
+- 后台处理任务操作，并核对弹窗发来的连接是否仍然有效。清空和重试分别报告每一步的结果，便于区分任务变更与记录清理失败。
+- 徽章复用弹窗查询的全局统计。后台通过 WebSocket 和 Chrome 闹钟补刷，弹窗关闭后也能清除已完成任务留下的计数。
 
-- WebSocket 通知（下载任务状态变更）
-- 用户主动删除任务
+可用 Node.js 22 或更新版本运行回归测试。
 
-并包含定时器刷新逻辑与任务状态判断。
-
----
-
-### 逻辑说明
-
-
-- **onDownloadStart 通知**：启动定时器持续刷新任务进度
-- **任务终止状态或删除**：统一进入“任务状态变更处理器”，刷新任务列表
-- **定时器刷新逻辑**：每秒刷新一次，若无 active 状态任务则自动停止
-
----
-
-### PlantUML 流程图
-
-
-```plantuml
-@startuml
-title aria2 前端任务状态同步逻辑
-
-start
-
-' === 输入事件源 ===
-fork
-  :接收到 WebSocket 通知;
-  if ("通知类型是 onDownloadStart?") then (是)
-    :启动定时器（每秒调用fetchAllTasks()）;
-  else
-    :进入任务状态变更处理器;
-  endif
-fork again
-  :用户点击删除按钮;
-  :调用 aria2.remove(gid);
-  :进入任务状态变更处理器;
-end fork
-
-' === 统一处理入口 ===
-:fetchAllTasks(),更新任务列表到 UI;
-
-' === 定时器刷新逻辑 ===
-repeat
-  :定时器触发 fetchAllTasks;
-  if ("还有 active 状态任务？") then (是)
-    :继续刷新;
-  else (否)
-    :停止定时器;
-    break
-  endif
-repeat while (active 存在)
-
-stop
-@enduml
+```sh
+node --test
+```

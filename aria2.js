@@ -47,20 +47,25 @@ function withAria2Token(config, params) {
   return config.secret ? [`token:${config.secret}`, ...params] : params;
 }
 
+function sameAria2Connection(first, second) {
+  return Boolean(first && second && first.rpcUrl === second.rpcUrl && first.secret === second.secret);
+}
+
 function getPendingDownloadCount(stats) {
   return Number(stats.numActive) + Number(stats.numWaiting);
 }
 
 let nextAria2RequestId = 0;
 
-async function requestAria2(config, method, params = []) {
+async function requestAria2(config, method, params = [], signal) {
   const url = parseAria2Url(config.rpcUrl);
   const id = String(++nextAria2RequestId);
+  const timeout = AbortSignal.timeout(10000);
   const response = await fetch(url.href, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     redirect: 'error',
-    signal: AbortSignal.timeout(10000),
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     body: JSON.stringify({
       jsonrpc: '2.0',
       id,
@@ -75,21 +80,4 @@ async function requestAria2(config, method, params = []) {
   if (data.error) throw new Error(data.error.message || 'Aria2 请求失败');
   if (!Object.hasOwn(data, 'result')) throw new Error('Aria2 响应缺少结果');
   return data.result;
-}
-
-async function stopAria2Task(config, gid) {
-  try {
-    await requestAria2(config, 'aria2.forceRemove', [gid]);
-  } catch (error) {
-    const task = await requestAria2(config, 'aria2.tellStatus', [gid, ['status']]);
-    if (!['complete', 'error', 'removed'].includes(task.status)) throw error;
-    return;
-  }
-
-  for (let attempt = 0; attempt < 12; attempt++) {
-    const task = await requestAria2(config, 'aria2.tellStatus', [gid, ['status']]);
-    if (['complete', 'error', 'removed'].includes(task.status)) return;
-    await new Promise(resolve => setTimeout(resolve, 200));
-  }
-  throw new Error('任务仍在停止，请稍后刷新');
 }

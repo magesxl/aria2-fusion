@@ -1,0 +1,109 @@
+function parseDownloadUrl(value) {
+  try {
+    const url = new URL(value);
+    if (['http:', 'https:', 'ftp:', 'sftp:', 'magnet:'].includes(url.protocol)) return url;
+  } catch {
+    // 无效 URL 与不支持的协议使用同一条提示。
+  }
+  throw new Error('请输入有效的 HTTP、HTTPS、FTP、SFTP 或磁力链接');
+}
+
+function isHttpUrl(value) {
+  return /^https?:\/\//i.test(value || '');
+}
+
+function filenameFromPath(path) {
+  return path?.split(/[\\/]/).pop();
+}
+
+function safeFilename(value) {
+  return value?.replace(/[\u0000-\u001f\u007f<>:"/\\|?*]/g, '_').trim().replace(/[. ]+$/, '');
+}
+
+function filenameFromDisposition(disposition) {
+  if (!disposition) return undefined;
+  const extended = disposition.match(/(?:^|;)\s*filename\*\s*=\s*UTF-8'[^']*'([^;]+)/i);
+  if (extended) {
+    try {
+      return safeFilename(decodeURIComponent(extended[1].trim()));
+    } catch {
+      // 畸形的扩展字段可以回退到普通 filename。
+    }
+  }
+  const plain = disposition.match(/(?:^|;)\s*filename\s*=\s*(?:"((?:\\.|[^"])*)"|([^;]+))/i);
+  return safeFilename(plain?.[1]?.replace(/\\(.)/g, '$1') ?? plain?.[2]);
+}
+
+async function inspectDownloadUrl(url) {
+  const source = { url, filename: undefined, length: 0, anonymousGetVerified: false, supportsRanges: false, probeUnavailable: false };
+  if (!isHttpUrl(url)) return source;
+
+  try {
+    // 用短 Range GET 跟随下载重定向，并从 Content-Range 读取文件总大小。
+    const first = await fetch(url, {
+      headers: { Range: 'bytes=0-99' },
+      credentials: 'omit',
+      signal: AbortSignal.timeout(12000)
+    });
+    void first.body?.cancel().catch(() => {});
+    if (!first.ok) return source;
+
+    const finalUrl = first.url || url;
+    if (!isHttpUrl(finalUrl)) return source;
+    source.url = finalUrl;
+    source.filename = filenameFromDisposition(first.headers.get('Content-Disposition'));
+    if (!source.filename) {
+      const parsed = new URL(finalUrl);
+      source.filename = filenameFromDisposition(parsed.searchParams.get('response-content-disposition'));
+    }
+    const contentRange = first.headers.get('Content-Range')?.toLowerCase();
+    const initialRange = contentRange?.match(/^bytes 0-(\d+)\/(\d+)$/);
+    const length = Number(first.status === 206 ? initialRange?.[2] : first.headers.get('Content-Length'));
+    if (!Number.isSafeInteger(length) || length < 1) return source;
+    const matchingRange = first.status === 206 && Number(initialRange?.[1]) === Math.min(99, length - 1);
+    if (!matchingRange && first.status !== 200) return source;
+    source.length = length;
+    source.anonymousGetVerified = true;
+    if (!matchingRange) return source;
+
+    const offsets = new Set([Math.floor(length / 2), Math.max(0, length - 100)]);
+    offsets.delete(0);
+    const signal = AbortSignal.timeout(2000);
+    const ranges = await Promise.all([...offsets].map(async start => {
+      const end = Math.min(start + 99, length - 1);
+      const range = await fetch(finalUrl, {
+        headers: { Range: 'bytes=' + start + '-' + end },
+        credentials: 'omit',
+        redirect: 'error',
+        signal
+      });
+      void range.body?.cancel().catch(() => {});
+      const expected = 'bytes ' + start + '-' + end + '/' + length;
+      return range.status === 206 && range.headers.get('Content-Range')?.toLowerCase() === expected;
+    }));
+    source.supportsRanges = ranges.every(Boolean);
+  } catch {
+    if (!source.anonymousGetVerified) source.probeUnavailable = true;
+    // 保留首段探测的结果，后续分片验证失败时使用单连接。
+  }
+  return source;
+}
+
+function downloadOptions(source, { filename, referrer, connectionLimit } = {}) {
+  const options = {};
+  if (source.url.startsWith('magnet:')) return options;
+  const output = safeFilename(filename);
+  if (output) options.out = output;
+  if (connectionLimit) options['max-connection-per-server'] = String(connectionLimit);
+  if (!isHttpUrl(source.url)) return options;
+
+  if (isHttpUrl(referrer)) {
+    const referrerUrl = new URL(referrer);
+    options.referer = referrerUrl.origin + '/';
+  }
+  if (!source.supportsRanges) {
+    options['max-connection-per-server'] = '1';
+    options.split = '1';
+  }
+  return options;
+}
