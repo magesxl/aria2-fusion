@@ -115,7 +115,9 @@ export function createPopupController({
 
   async function runRowAction({ action, gid }) {
     if (!config.value || busyGids.has(gid)) return;
-    busyGids.add(gid);
+    // 打开文件夹是只读操作，不遮罩任务行，也不需要刷新列表。
+    const blocking = action !== 'open';
+    if (blocking) busyGids.add(gid);
     try {
       const result = await sendTaskCommand(action, { gid });
       if (action === 'retry' && !result.oldResultRemoved) {
@@ -124,8 +126,10 @@ export function createPopupController({
     } catch (error) {
       showToast('操作失败：' + error.message);
     } finally {
-      busyGids.delete(gid);
-      downloadList.refresh();
+      if (blocking) {
+        busyGids.delete(gid);
+        downloadList.refresh();
+      }
     }
   }
 

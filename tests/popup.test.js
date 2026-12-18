@@ -153,6 +153,12 @@ test('popup controller owns list, settings sync and command state', async () => 
   assert.ok(messages.some(message => message.command === 'pause' && message.gid === 'g1'));
   assert.equal(controller.busyGids.size, 0);
 
+  // 打开文件夹不遮罩、不刷新列表
+  const callsBeforeOpen = calls.length;
+  await controller.runRowAction({ action: 'open', gid: 'g1' });
+  assert.ok(messages.some(message => message.command === 'open' && message.gid === 'g1'));
+  assert.equal(calls.length, callsBeforeOpen);
+
   controller.openSettings();
   assert.deepEqual(calls.at(-1), ['setVisible', false]);
 });
