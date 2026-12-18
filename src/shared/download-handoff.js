@@ -1,8 +1,7 @@
 import { sameAria2Connection } from './aria2.js';
 import { filenameFromPath, isHttpUrl } from './download-source.js';
-import { siteAllows } from './download-rules.js';
 
-export function createDownloadHandoff({ readConfig, downloads, submission, tasksFor, report, lookupContext = () => undefined }) {
+export function createDownloadHandoff({ readConfig, downloads, submission, takeover, report }) {
   const pending = new Set();
   const changed = new Set();
 
@@ -11,20 +10,9 @@ export function createDownloadHandoff({ readConfig, downloads, submission, tasks
     return download;
   }
 
-  function downloadSize(download, context) {
-    const known = download?.fileSize >= 0 ? download.fileSize : download?.totalBytes;
-    return known > 0 ? known : context?.length || 0;
-  }
-
-  function isEligible(download, config, url, context) {
-    return config.enabled && download?.state === 'in_progress' && !download.paused &&
-      downloadSize(download, context) > config.fileSize * 1024 * 1024 && isHttpUrl(url) &&
-      siteAllows(url, config);
-  }
-
   function findContext(url, download) {
-    return lookupContext(url) ||
-      (download?.url && download.url !== url ? lookupContext(download.url) : undefined);
+    return takeover.contextFor(url) ||
+      (download?.url && download.url !== url ? takeover.contextFor(download.url) : undefined);
   }
 
   // 请求阶段已拿到响应头时直接复用大小、文件名和 UA，省掉整轮探测。
@@ -54,14 +42,14 @@ export function createDownloadHandoff({ readConfig, downloads, submission, tasks
     const download = await snapshot(id);
     const currentUrl = download?.finalUrl || download?.url;
     return sameAria2Connection(original, current) &&
-      isEligible(download, current, currentUrl, context) &&
+      takeover.isEligible(download, current, currentUrl, context) &&
       (currentUrl === url || currentUrl === source.url) &&
       (!(download.totalBytes > 0) || download.totalBytes === source.length);
   }
 
-  async function discard(tasks, gid) {
+  async function discard(config, gid) {
     try {
-      await tasks.remove(gid);
+      await submission.discard(config, gid);
       return true;
     } catch {
       report('cleanupFailed');
@@ -75,18 +63,18 @@ export function createDownloadHandoff({ readConfig, downloads, submission, tasks
       return;
     }
     pending.add(id);
-    let tasks;
+    let config;
     let gid;
     let canceledBrowserDownload = false;
     let context;
 
     try {
-      const config = await readConfig();
+      config = await readConfig();
       if (!config.enabled) return;
       const download = await snapshot(id);
       const url = download?.finalUrl || download?.url;
       context = findContext(url, download);
-      if (!isEligible(download, config, url, context)) return;
+      if (!takeover.isEligible(download, config, url, context)) return;
 
       let source = await contextSource(context, url);
       if (!source) source = await submission.inspect(url);
@@ -99,15 +87,14 @@ export function createDownloadHandoff({ readConfig, downloads, submission, tasks
       if (!verifyInAria2 && download.totalBytes > 0 && source.length !== download.totalBytes) return;
       if (!await isStillEligible(id, config, url, source, context)) return;
 
-      tasks = tasksFor(config);
-      gid = await submission.add(tasks, source, {
+      gid = await submission.add(config, source, {
         filename: filenameFromPath(download.filename),
         referrer: context?.referer || download.referrer,
         userAgent: context?.userAgent
       });
-      if (verifyInAria2) await tasks.verifyTransfer(gid, source.length);
+      if (verifyInAria2) await submission.verifyPending(config, gid, source.length);
       if (!await isStillEligible(id, config, url, source, context)) {
-        if (await discard(tasks, gid)) gid = undefined;
+        if (await discard(config, gid)) gid = undefined;
         return;
       }
 
@@ -121,14 +108,14 @@ export function createDownloadHandoff({ readConfig, downloads, submission, tasks
       canceledBrowserDownload = true;
       const finalDownload = await snapshot(id).catch(() => undefined);
       if (finalDownload && (finalDownload.state !== 'interrupted' || finalDownload.error !== 'USER_CANCELED')) {
-        await discard(tasks, gid);
+        await discard(config, gid);
         return;
       }
 
       if (finalDownload) await downloads.erase({ id, state: 'interrupted' }).catch(() => {});
       report('completed');
     } catch {
-      if (gid && !canceledBrowserDownload && await discard(tasks, gid)) gid = undefined;
+      if (gid && !canceledBrowserDownload && await discard(config, gid)) gid = undefined;
       report('failed');
     } finally {
       pending.delete(id);

@@ -1,6 +1,7 @@
 import { parseAria2Url, requestAria2, sameAria2Connection } from './aria2.js';
 import { pendingCountFromStats } from './pending-count.js';
 import { createConnectionPoller } from './connection-poller.js';
+import { createConfigSync } from './config-sync.js';
 
 // 后台与弹窗的 observedAt 必须来自同一时钟才能比较先后。
 export function observationTime() {
@@ -13,7 +14,7 @@ export function createBadgeUpdates({ request = requestAria2, connect, setText })
   let retryTimer;
   let eventTimer;
   let badgeText;
-  let settingsRead = 0;
+  let configSync;
 
   function display(text) {
     if (text === badgeText) return;
@@ -95,15 +96,11 @@ export function createBadgeUpdates({ request = requestAria2, connect, setText })
     return true;
   }
 
-  // 丢弃过期的设置读取，只有最后一次读取结果能切换连接。
+  // 只有最后一次设置读取能切换连接；失败时等下一次存储变更或闹钟重试。
   async function syncConfig(readConfig, reload = false) {
-    const read = ++settingsRead;
-    try {
-      const config = await readConfig();
-      if (read === settingsRead && !setConnection(config) && reload) void refresh();
-    } catch {
-      // The next storage change or alarm can retry.
-    }
+    configSync ??= createConfigSync({ readConfig });
+    const config = await configSync.sync();
+    if (config && !setConnection(config) && reload) void refresh();
   }
 
   return { setConnection, observe, refresh, syncConfig };

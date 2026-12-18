@@ -44,16 +44,20 @@ aria2-fusion/
 ├── docs/                     # 构建与打包说明。
 ├── tests/
 │   ├── architecture.test.js  # 共享模块的逻辑回归测试。
+│   ├── background.test.js    # 后台 module 的事件接线与消息路由（fake chrome）。
 │   ├── popup.test.js         # 弹窗挂载与 controller 测试（happy-dom）。
 │   └── preload.js            # 测试前注册 Vue 模板插件。
 ├── src/
-│   ├── background.js         # Service Worker：注册 Chrome 事件，组装后台模块。
+│   ├── background.js         # Service Worker 入口：用真实 chrome adapter 装配后台。
+│   ├── background-app.js     # 后台 module：chrome 作为 adapter 注入，事件接线与消息路由集中于此。
 │   ├── shared/               # 后台与弹窗共用的纯逻辑模块。
 │   │   ├── aria2.js              # 设置读写、RPC 请求、连接比较与地址校验。
 │   │   ├── aria2-tasks.js        # 在指定连接上创建、暂停、删除、重试和批量清理任务。
+│   │   ├── config-sync.js        # 配置读取的 latest-wins 同步，过期结果与失败不生效。
 │   │   ├── download-source.js    # 探测下载地址、文件名、Cookie 与 HTTP Range 支持。
-│   │   ├── download-submission.js # 下载入口共用流程：探测 → Cookie → 参数 → 提交任务。
+│   │   ├── download-submission.js # 下载入口共用流程：探测 → Cookie → 参数 → 提交任务，内部构造 aria2 tasks。
 │   │   ├── download-handoff.js   # 将 Chrome 下载接管到 aria2，处理并发事件和失败补偿。
+│   │   ├── takeover.js           # 接管判定与请求上下文缓存：规则、GET/HEAD 过滤、站点与大小判定集中在一处。
 │   │   ├── local-folder.js       # 判断本机 aria2 并生成可打开的 file:// 目录地址。
 │   │   ├── badge-updates.js      # 合并后台刷新与弹窗统计，更新工具栏徽章与观测时钟。
 │   │   ├── connection-poller.js  # 按连接合并轮询请求，丢弃旧结果。

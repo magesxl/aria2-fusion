@@ -19,8 +19,8 @@ export function affectsAria2Config(changes, area) {
   return area === 'sync' && aria2StorageKeys.some(key => Object.hasOwn(changes, key));
 }
 
-export async function readAria2Config() {
-  const stored = await chrome.storage.sync.get(aria2StorageKeys);
+export async function readAria2Config(storage = chrome.storage.sync) {
+  const stored = await storage.get(aria2StorageKeys);
   return {
     rpcUrl: stored.rpcUrl ?? stored.aria2rpcUrl ?? defaultAria2Config.rpcUrl,
     secret: stored.aria2secret ?? stored.secret ?? defaultAria2Config.secret,
@@ -34,8 +34,8 @@ export async function readAria2Config() {
   };
 }
 
-export function writeAria2Config(config) {
-  return chrome.storage.sync.set({
+export function writeAria2Config(config, storage = chrome.storage.sync) {
+  return storage.set({
     rpcUrl: config.rpcUrl,
     aria2secret: config.secret,
     aria2enabled: config.enabled,

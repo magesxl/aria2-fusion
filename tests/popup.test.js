@@ -162,3 +162,44 @@ test('popup controller owns list, settings sync and command state', async () => 
   controller.openSettings();
   assert.deepEqual(calls.at(-1), ['setVisible', false]);
 });
+
+test('popup controller discards stale settings reads', async () => {
+  const window = new Window({ url: 'http://localhost/' });
+  for (const key of ['window', 'document', 'Element', 'HTMLElement', 'SVGElement', 'Node', 'Event', 'MouseEvent']) {
+    globalThis[key] = key === 'window' ? window : window[key];
+  }
+  const config = { rpcUrl: 'http://127.0.0.1:6800/jsonrpc', secret: '', enabled: true, fileSize: 10 };
+  const next = { ...config, rpcUrl: 'http://127.0.0.1:6801/jsonrpc' };
+  const reads = [];
+  const calls = [];
+  let onStorage;
+  const { createPopupController } = await import('../src/popup/popup-controller.js');
+  const controller = createPopupController({
+    readConfig: () => {
+      const pending = Promise.withResolvers();
+      reads.push(pending);
+      return pending.promise;
+    },
+    sendMessage: async () => ({ success: true }),
+    watchStorage: listener => { onStorage = listener; },
+    confirmAction: () => true,
+    createList: () => ({
+      setConnection: target => calls.push(['setConnection', target.rpcUrl]),
+      setVisible: () => {},
+      refresh: () => {}
+    })
+  });
+
+  const started = controller.start();
+  reads[0].resolve(config);
+  await started;
+  assert.deepEqual(calls, [['setConnection', config.rpcUrl]]);
+
+  const stale = onStorage({ rpcUrl: 'x' }, 'sync');
+  const fresh = onStorage({ rpcUrl: 'y' }, 'sync');
+  reads[2].resolve(next);
+  await fresh;
+  reads[1].resolve(config);
+  await stale;
+  assert.deepEqual(calls, [['setConnection', config.rpcUrl], ['setConnection', next.rpcUrl]]);
+});

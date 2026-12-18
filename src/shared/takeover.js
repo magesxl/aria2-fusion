@@ -1,9 +1,9 @@
 import { isHttpUrl } from './download-source.js';
 import { classifyResponse, headerMap, siteAllows } from './download-rules.js';
 
-// 浏览器侧请求阶段上下文：命中接管规则的响应按 URL 暂存请求头与响应信息，供接管直接复用。
+// 接管判定与请求上下文缓存：“这个下载要不要接管”只在这里定义。
 // shortcut: SW 重启时内存缓存丢失，此时退回原有的探测流程
-export function createRequestContexts({ getConfig, maxEntries = 200, ttl = 60000, now = Date.now }) {
+export function createTakeover({ getConfig, maxEntries = 200, ttl = 60000, now = Date.now }) {
   const requests = new Map();
   const responses = new Map();
 
@@ -13,7 +13,12 @@ export function createRequestContexts({ getConfig, maxEntries = 200, ttl = 60000
     while (map.size > maxEntries) map.delete(map.keys().next().value);
   }
 
-  function rememberRequest(details) {
+  // 总开关与站点规则：webRequest 缓存与下载接管判定共用同一条规则。
+  function allows(url, config) {
+    return Boolean(config?.enabled) && isHttpUrl(url) && siteAllows(url, config);
+  }
+
+  function observeRequest(details) {
     if (!isHttpUrl(details.url)) return;
     const headers = headerMap(details.requestHeaders);
     remember(details.url, requests, {
@@ -23,16 +28,16 @@ export function createRequestContexts({ getConfig, maxEntries = 200, ttl = 60000
     });
   }
 
-  function rememberResponse(details) {
+  function observeResponse(details) {
     if (!isHttpUrl(details.url) || ![200, 206].includes(details.statusCode)) return;
     const config = getConfig();
-    if (!config?.enabled) return;
+    if (!allows(details.url, config)) return;
     const response = classifyResponse({
       url: details.url,
       headers: details.responseHeaders,
       extensions: config.extensions
     });
-    if (!response.matched || !siteAllows(details.url, config)) return;
+    if (!response.matched) return;
 
     const request = requests.get(details.url);
     requests.delete(details.url);
@@ -49,7 +54,7 @@ export function createRequestContexts({ getConfig, maxEntries = 200, ttl = 60000
     });
   }
 
-  function lookup(url) {
+  function contextFor(url) {
     const entry = responses.get(url);
     if (!entry) return undefined;
     if (now() - entry.observedAt > ttl) {
@@ -59,5 +64,15 @@ export function createRequestContexts({ getConfig, maxEntries = 200, ttl = 60000
     return entry;
   }
 
-  return { rememberRequest, rememberResponse, lookup };
+  function downloadSize(download, context) {
+    const known = download?.fileSize >= 0 ? download.fileSize : download?.totalBytes;
+    return known > 0 ? known : context?.length || 0;
+  }
+
+  function isEligible(download, config, url, context) {
+    return allows(url, config) && download?.state === 'in_progress' && !download.paused &&
+      downloadSize(download, context) > config.fileSize * 1024 * 1024;
+  }
+
+  return { observeRequest, observeResponse, contextFor, isEligible };
 }

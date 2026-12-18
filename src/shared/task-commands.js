@@ -19,7 +19,7 @@ export async function requestTaskCommand(sendMessage, config, command, payload) 
 
 export function createTaskCommandHandler({ readConfig, tasksFor, submit, openFolder }) {
   const commands = {
-    add: (tasks, message) => submit(tasks, message.url, message.options),
+    add: (tasks, message, config) => submit(config, message.url, message.options),
     pause: (tasks, message) => tasks.pause(message.gid),
     resume: (tasks, message) => tasks.resume(message.gid),
     remove: (tasks, message) => tasks.remove(message.gid),

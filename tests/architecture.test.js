@@ -12,13 +12,15 @@ import { pendingCount, pendingCountFromStats } from '../src/shared/pending-count
 import { downloadStatus, formatTask, formatBytes, sparklineGeometry, totalSpeed } from '../src/shared/download-view.js';
 import { createTaskCommandHandler, requestTaskCommand, taskCommandAction } from '../src/shared/task-commands.js';
 import { classifyResponse, extensionOf, siteAllows, parseExtensionList, parseSiteList } from '../src/shared/download-rules.js';
-import { createRequestContexts } from '../src/shared/request-context.js';
+import { createTakeover } from '../src/shared/takeover.js';
 import { defaultAria2Config } from '../src/shared/aria2.js';
+import { createConfigSync } from '../src/shared/config-sync.js';
 
 const config = { rpcUrl: 'http://127.0.0.1:6800/jsonrpc', secret: 'fixture', enabled: true, fileSize: 1 };
 const next = { ...config, rpcUrl: 'http://127.0.0.1:6801/jsonrpc' };
 
 const flush = () => new Promise(resolve => setImmediate(resolve));
+const eligible = () => createTakeover({ getConfig: () => config });
 
 test('retry reports the replacement even if removing the old result fails', async () => {
   const calls = [];
@@ -97,22 +99,23 @@ test('coalesced Chrome events roll back on the original connection', async () =>
         length: item.totalBytes,
         anonymousGetVerified: true,
         supportsRanges: false
-      })
+      }),
+      tasksFor(target) {
+        return {
+          async add() {
+            events.push('add');
+            addStarted.resolve();
+            await adding.promise;
+            return '1234567890abcdef';
+          },
+          async remove(gid) {
+            assert.equal(target, config);
+            events.push('rollback ' + gid);
+          }
+        };
+      }
     }),
-    tasksFor(target) {
-      return {
-        async add() {
-          events.push('add');
-          addStarted.resolve();
-          await adding.promise;
-          return '1234567890abcdef';
-        },
-        async remove(gid) {
-          assert.equal(target, config);
-          events.push('rollback ' + gid);
-        }
-      };
-    },
+    takeover: eligible(),
     report: outcome => events.push(outcome)
   });
   const running = handoff(1);
@@ -167,14 +170,17 @@ test('handoff uses a verified Release redirect when a later range probe times ou
       },
       erase: async () => events.push('erase')
     },
-    submission: createDownloadSubmission({ inspect: inspectDownloadUrl }),
-    tasksFor: () => ({
-      add: async (uris, options) => {
-        events.push(['add', ...uris, options.out, options.split]);
-        return '1234567890abcdef';
-      },
-      remove: async () => events.push('rollback')
+    submission: createDownloadSubmission({
+      inspect: inspectDownloadUrl,
+      tasksFor: () => ({
+        add: async (uris, options) => {
+          events.push(['add', ...uris, options.out, options.split]);
+          return '1234567890abcdef';
+        },
+        remove: async () => events.push('rollback')
+      })
     }),
+    takeover: eligible(),
     report: outcome => events.push(outcome)
   });
 
@@ -205,22 +211,23 @@ test('a timed-out GitHub asset probe keeps Chrome running until aria2 verifies t
       async inspect(url) {
         assert.equal(url, asset);
         return { url, probeUnavailable: true };
-      }
-    }),
-    tasksFor: () => ({
-      async add(uris, options) {
-        events.push(['add', ...uris, options.split]);
-        return '1234567890abcdef';
       },
-      async verifyTransfer(gid, expectedSize) {
-        events.push(['verify', gid, expectedSize]);
-        assert.equal(item.state, 'in_progress');
-        if (verificationFails) throw new Error('aria2 could not download the asset');
-      },
-      async remove(gid) {
-        events.push(['remove', gid]);
-      }
+      tasksFor: () => ({
+        async add(uris, options) {
+          events.push(['add', ...uris, options.split]);
+          return '1234567890abcdef';
+        },
+        async verifyTransfer(gid, expectedSize) {
+          events.push(['verify', gid, expectedSize]);
+          assert.equal(item.state, 'in_progress');
+          if (verificationFails) throw new Error('aria2 could not download the asset');
+        },
+        async remove(gid) {
+          events.push(['remove', gid]);
+        }
+      })
     }),
+    takeover: eligible(),
     report: outcome => events.push(outcome)
   });
 
@@ -332,20 +339,21 @@ test('authenticated downloads carry browser cookies to aria2 and verify there', 
     },
     submission: createDownloadSubmission({
       inspect: async url => ({ url, anonymousGetVerified: false, probeUnavailable: false }),
-      cookies: { getAll: async () => [{ name: 'id', value: 'abc' }] }
+      cookies: { getAll: async () => [{ name: 'id', value: 'abc' }] },
+      tasksFor: () => ({
+        async add(uris, options) {
+          events.push(['add', ...uris, options.out, options.header]);
+          return '1234567890abcdef';
+        },
+        async verifyTransfer(gid, expectedSize) {
+          events.push(['verify', gid, expectedSize]);
+        },
+        async remove() {
+          events.push('remove');
+        }
+      })
     }),
-    tasksFor: () => ({
-      async add(uris, options) {
-        events.push(['add', ...uris, options.out, options.header]);
-        return '1234567890abcdef';
-      },
-      async verifyTransfer(gid, expectedSize) {
-        events.push(['verify', gid, expectedSize]);
-      },
-      async remove() {
-        events.push('remove');
-      }
-    }),
+    takeover: eligible(),
     report: outcome => events.push(outcome)
   });
   await handoff(1);
@@ -502,18 +510,19 @@ test('download submission builds options and priority from one interface', async
   const added = [];
   const submission = createDownloadSubmission({
     inspect: async url => ({ url, filename: 'probe.bin', length: 5, anonymousGetVerified: true, supportsRanges: true }),
-    cookies: { getAll: async () => [{ name: 'sid', value: '1' }] }
+    cookies: { getAll: async () => [{ name: 'sid', value: '1' }] },
+    tasksFor: () => tasks
   });
   const tasks = { add: async (uris, options, position) => { added.push({ uris, options, position }); return 'gid'; } };
 
-  await submission.submit(tasks, 'https://example.test/a.bin', { maxConnectionPerServer: '4', priority: '2' }, 'https://ref.test/page');
+  await submission.submit(config, 'https://example.test/a.bin', { maxConnectionPerServer: '4', priority: '2' }, 'https://ref.test/page');
   assert.deepEqual(structuredClone(added[0]), {
     uris: ['https://example.test/a.bin'],
     options: { out: 'probe.bin', 'max-connection-per-server': '4', header: ['Cookie: sid=1'], referer: 'https://ref.test/' },
     position: 0
   });
 
-  await submission.submit(tasks, 'https://example.test/b.bin', { maxConnectionPerServer: '99' });
+  await submission.submit(config, 'https://example.test/b.bin', { maxConnectionPerServer: '99' });
   assert.equal(added[1].options['max-connection-per-server'], undefined);
   assert.equal(added[1].position, undefined);
 });
@@ -563,6 +572,31 @@ test('badge config sync discards stale settings reads', async () => {
   assert.deepEqual(texts, ['', '2']);
 });
 
+test('config sync keeps only the latest read and reports fresh failures', async () => {
+  const reads = [];
+  const errors = [];
+  const sync = createConfigSync({
+    readConfig: () => {
+      const pending = Promise.withResolvers();
+      reads.push(pending);
+      return pending.promise;
+    },
+    onError: error => errors.push(error.message)
+  });
+
+  const first = sync.sync();
+  const second = sync.sync();
+  reads[1].resolve(next);
+  assert.deepEqual(structuredClone(await second), next);
+  reads[0].resolve(config);
+  assert.equal(await first, undefined);
+
+  const third = sync.sync();
+  reads[2].reject(new Error('storage down'));
+  assert.equal(await third, undefined);
+  assert.deepEqual(errors, ['storage down']);
+});
+
 
 test('download rules classify responses by headers, extension and site list', () => {
   assert.deepEqual(
@@ -608,11 +642,11 @@ test('download rules classify responses by headers, extension and site list', ()
   assert.deepEqual(parseExtensionList('.ZIP,exe'), ['zip', 'exe']);
 });
 
-test('request contexts cache only matched GET responses for allowed sites', () => {
+test('takeover caches matched GET responses and owns the eligibility rule', () => {
   let clock = 1000;
   const rules = { ...config, extensions: ['zip'], skipSites: ['blocked.test'] };
-  const contexts = createRequestContexts({ getConfig: () => rules, maxEntries: 2, ttl: 5000, now: () => clock });
-  contexts.rememberRequest({
+  const contexts = createTakeover({ getConfig: () => rules, maxEntries: 2, ttl: 5000, now: () => clock });
+  contexts.observeRequest({
     url: 'https://cdn.test/a.zip',
     method: 'GET',
     requestHeaders: [
@@ -620,7 +654,7 @@ test('request contexts cache only matched GET responses for allowed sites', () =
       { name: 'User-Agent', value: 'TestBrowser/1.0' }
     ]
   });
-  contexts.rememberResponse({
+  contexts.observeResponse({
     url: 'https://cdn.test/a.zip',
     statusCode: 200,
     responseHeaders: [
@@ -629,50 +663,59 @@ test('request contexts cache only matched GET responses for allowed sites', () =
       { name: 'Accept-Ranges', value: 'bytes' }
     ]
   });
-  const entry = contexts.lookup('https://cdn.test/a.zip');
+  const entry = contexts.contextFor('https://cdn.test/a.zip');
   assert.equal(entry.filename, 'a.zip');
   assert.equal(entry.length, 500);
   assert.equal(entry.referer, 'https://site.test/page');
   assert.equal(entry.userAgent, 'TestBrowser/1.0');
   assert.equal(entry.acceptRanges, true);
 
-  contexts.rememberResponse({
+  // 总开关、站点规则与大小阈值同样约束最终接管判定
+  const download = { state: 'in_progress', fileSize: 3000000 };
+  assert.equal(contexts.isEligible(download, rules, 'https://cdn.test/a.zip'), true);
+  assert.equal(contexts.isEligible(download, rules, 'https://blocked.test/a.zip'), false);
+  assert.equal(contexts.isEligible(download, { ...rules, enabled: false }, 'https://cdn.test/a.zip'), false);
+  // 下载对象缺大小时退回请求上下文里的长度
+  assert.equal(contexts.isEligible({ state: 'in_progress' }, rules, 'https://cdn.test/a.zip', entry), false);
+  assert.equal(contexts.isEligible({ state: 'in_progress' }, rules, 'https://cdn.test/a.zip', { length: 3000000 }), true);
+
+  contexts.observeResponse({
     url: 'https://cdn.test/page.html',
     statusCode: 200,
     responseHeaders: [{ name: 'Content-Type', value: 'text/html' }]
   });
-  assert.equal(contexts.lookup('https://cdn.test/page.html'), undefined);
+  assert.equal(contexts.contextFor('https://cdn.test/page.html'), undefined);
 
-  contexts.rememberResponse({
+  contexts.observeResponse({
     url: 'https://blocked.test/a.zip',
     statusCode: 200,
     responseHeaders: [{ name: 'Content-Type', value: 'application/zip' }]
   });
-  assert.equal(contexts.lookup('https://blocked.test/a.zip'), undefined);
+  assert.equal(contexts.contextFor('https://blocked.test/a.zip'), undefined);
 
   // POST 下载无法交给 aria2，没有 GET/HEAD 请求上下文时不缓存
-  contexts.rememberRequest({ url: 'https://cdn.test/post.zip', method: 'POST', requestHeaders: [] });
-  contexts.rememberResponse({
+  contexts.observeRequest({ url: 'https://cdn.test/post.zip', method: 'POST', requestHeaders: [] });
+  contexts.observeResponse({
     url: 'https://cdn.test/post.zip',
     statusCode: 200,
     responseHeaders: [{ name: 'Content-Type', value: 'application/zip' }]
   });
-  assert.equal(contexts.lookup('https://cdn.test/post.zip'), undefined);
+  assert.equal(contexts.contextFor('https://cdn.test/post.zip'), undefined);
 
   // 容量上限按最旧淘汰
   for (const name of ['b.zip', 'c.zip']) {
-    contexts.rememberRequest({ url: 'https://cdn.test/' + name, method: 'GET', requestHeaders: [] });
-    contexts.rememberResponse({
+    contexts.observeRequest({ url: 'https://cdn.test/' + name, method: 'GET', requestHeaders: [] });
+    contexts.observeResponse({
       url: 'https://cdn.test/' + name,
       statusCode: 200,
       responseHeaders: [{ name: 'Content-Type', value: 'application/zip' }]
     });
   }
-  assert.equal(contexts.lookup('https://cdn.test/a.zip'), undefined);
-  assert.ok(contexts.lookup('https://cdn.test/c.zip'));
+  assert.equal(contexts.contextFor('https://cdn.test/a.zip'), undefined);
+  assert.ok(contexts.contextFor('https://cdn.test/c.zip'));
 
   clock += 6000;
-  assert.equal(contexts.lookup('https://cdn.test/c.zip'), undefined);
+  assert.equal(contexts.contextFor('https://cdn.test/c.zip'), undefined);
 });
 
 test('handoff reuses request context and honors site rules without probing', async () => {
@@ -703,6 +746,24 @@ test('handoff reuses request context and honors site rules without probing', asy
       headers: { 'Content-Range': `bytes ${start}-${end}/3000000` }
     });
   };
+  const takeover = eligible();
+  takeover.observeRequest({
+    url: context.url,
+    method: 'GET',
+    requestHeaders: [
+      { name: 'Referer', value: context.referer },
+      { name: 'User-Agent', value: context.userAgent }
+    ]
+  });
+  takeover.observeResponse({
+    url: context.url,
+    statusCode: 206,
+    responseHeaders: [
+      { name: 'Content-Disposition', value: 'attachment; filename="big.zip"' },
+      { name: 'Content-Range', value: 'bytes 0-99/3000000' },
+      { name: 'Accept-Ranges', value: 'bytes' }
+    ]
+  });
   const handoff = createDownloadHandoff({
     readConfig: async () => config,
     downloads: {
@@ -718,15 +779,15 @@ test('handoff reuses request context and honors site rules without probing', asy
     },
     submission: createDownloadSubmission({
       inspect: async () => { throw new Error('should not probe'); },
-      cookies: { getAll: async () => [{ name: 'sid', value: '1' }] }
+      cookies: { getAll: async () => [{ name: 'sid', value: '1' }] },
+      tasksFor: () => ({
+        async add(uris, options) {
+          events.push(structuredClone({ uris, options }));
+          return '1234567890abcdef';
+        }
+      })
     }),
-    lookupContext: url => (url === context.url ? context : undefined),
-    tasksFor: () => ({
-      async add(uris, options) {
-        events.push(structuredClone({ uris, options }));
-        return '1234567890abcdef';
-      }
-    }),
+    takeover,
     report: outcome => events.push(outcome)
   });
   await handoff(1);
@@ -752,15 +813,16 @@ test('handoff reuses request context and honors site rules without probing', asy
 test('handoff skips sites listed in skipSites', async () => {
   const events = [];
   const item = { state: 'in_progress', url: 'https://intranet.test/big.zip', fileSize: 3000000, totalBytes: 3000000 };
+  const blocked = { ...config, skipSites: ['intranet.test'] };
   const handoff = createDownloadHandoff({
-    readConfig: async () => ({ ...config, skipSites: ['intranet.test'] }),
+    readConfig: async () => blocked,
     downloads: {
       search: async () => [item],
       cancel: async () => events.push('cancel'),
       erase: async () => events.push('erase')
     },
     submission: createDownloadSubmission({ inspect: async () => events.push('inspect') }),
-    tasksFor: () => ({ add: async () => events.push('add') }),
+    takeover: createTakeover({ getConfig: () => blocked }),
     report: outcome => events.push(outcome)
   });
   await handoff(1);

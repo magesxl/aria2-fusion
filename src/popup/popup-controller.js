@@ -5,6 +5,7 @@ import { formatTask, totalSpeed } from '../shared/download-view.js';
 import { pendingCount } from '../shared/pending-count.js';
 import { observationTime } from '../shared/badge-updates.js';
 import { requestTaskCommand } from '../shared/task-commands.js';
+import { createConfigSync } from '../shared/config-sync.js';
 
 const MAX_DATA_POINTS = 30;
 
@@ -147,20 +148,21 @@ export function createPopupController({
     downloadList.setVisible(next);
   }
 
+  const configSync = createConfigSync({
+    readConfig,
+    onError: () => showToast('无法读取 Aria2 设置')
+  });
+
+  const applyLoaded = next => {
+    if (next) applySettings(next);
+    return next;
+  };
+
   async function start() {
-    try {
-      applySettings(await readConfig());
-    } catch {
-      showToast('无法读取 Aria2 设置');
-      return;
-    }
-    watchStorage(async (changes, area) => {
+    if (!applyLoaded(await configSync.sync())) return;
+    watchStorage((changes, area) => {
       if (!affectsAria2Config(changes, area)) return;
-      try {
-        applySettings(await readConfig());
-      } catch {
-        showToast('无法读取 Aria2 设置');
-      }
+      return configSync.sync().then(applyLoaded);
     });
   }
 
