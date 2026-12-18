@@ -1,5 +1,12 @@
 import { sameAria2Connection } from './aria2.js';
 
+/**
+ * @param {object} options
+ * @param {Function} options.fetch
+ * @param {(result: any) => void} options.onResult
+ * @param {(error: unknown) => void} options.onError
+ * @param {() => void} [options.onIdle]
+ */
 // 按连接轮询：合并并发请求、连接切换时取消并丢弃旧结果。
 export function createConnectionPoller({ fetch, onResult, onError, onIdle }) {
   let connection;

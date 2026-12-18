@@ -1,7 +1,12 @@
 import { readAria2Config } from './aria2.js';
 
-// 配置读取只有最后一次请求生效：过期结果与读取失败都返回 undefined。
+/**
+ * @param {object} [options]
+ * @param {typeof readAria2Config} [options.readConfig]
+ * @param {(error: unknown) => void} [options.onError]
+ */
 export function createConfigSync({ readConfig = readAria2Config, onError } = {}) {
+  // 配置读取只有最后一次请求生效：过期结果与读取失败都返回 undefined。
   let generation = 0;
 
   async function sync() {

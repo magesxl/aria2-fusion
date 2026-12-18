@@ -1,3 +1,7 @@
+/**
+ * @param {string} value
+ * @returns {URL}
+ */
 export function parseDownloadUrl(value) {
   try {
     const url = new URL(value);
@@ -8,15 +12,27 @@ export function parseDownloadUrl(value) {
   throw new Error('请输入有效的 HTTP、HTTPS、FTP、SFTP 或磁力链接');
 }
 
+/**
+ * @param {string} [value]
+ * @returns {value is string}
+ */
 export function isHttpUrl(value) {
   return /^https?:\/\//i.test(value || '');
 }
 
+/**
+ * @param {string | number | null | undefined} value
+ * @returns {number | undefined}
+ */
 export function parseConnectionLimit(value) {
   const limit = Number(value);
   return Number.isInteger(limit) && limit >= 1 && limit <= 16 ? limit : undefined;
 }
 
+/**
+ * @param {string} [value]
+ * @returns {string | undefined}
+ */
 function percentDecode(value) {
   if (!value || !/%[0-9a-f]{2}/i.test(value)) return value;
   try {
@@ -26,14 +42,26 @@ function percentDecode(value) {
   }
 }
 
+/**
+ * @param {string} [path]
+ * @returns {string | undefined}
+ */
 export function filenameFromPath(path) {
   return percentDecode(path?.split(/[\\/]/).pop());
 }
 
+/**
+ * @param {string} [value]
+ * @returns {string | undefined}
+ */
 export function safeFilename(value) {
   return value?.replace(/[\u0000-\u001f\u007f<>:"/\\|?*]/g, '_').trim().replace(/[. ]+$/, '');
 }
 
+/**
+ * @param {string | null} [disposition]
+ * @returns {string | undefined}
+ */
 export function filenameFromDisposition(disposition) {
   if (!disposition) return undefined;
   const extended = disposition.match(/(?:^|;)\s*filename\*\s*=\s*UTF-8'[^']*'([^;]+)/i);
@@ -49,16 +77,36 @@ export function filenameFromDisposition(disposition) {
   return safeFilename(percentDecode(plain?.[1]?.replace(/\\(.)/g, '$1') ?? plain?.[2]));
 }
 
+/**
+ * @param {{ getAll: (details: { url: string }) => Promise<Array<{ name: string, value: string }>> } | undefined} cookies
+ * @param {string} url
+ * @returns {Promise<string | undefined>}
+ */
 export async function readCookieHeader(cookies, url) {
   try {
-    const list = await cookies.getAll({ url });
-    return list.length ? list.map(({ name, value }) => name + '=' + value).join('; ') : undefined;
+    const list = await cookies?.getAll({ url });
+    return list?.length ? list.map(({ name, value }) => name + '=' + value).join('; ') : undefined;
   } catch {
     return undefined;
   }
 }
 
+/**
+ * @typedef {object} DownloadSource
+ * @property {string} url
+ * @property {string} [filename]
+ * @property {number} length
+ * @property {boolean} anonymousGetVerified
+ * @property {boolean} supportsRanges
+ * @property {boolean} probeUnavailable
+ */
+
+/**
+ * @param {string} url
+ * @returns {Promise<DownloadSource>}
+ */
 export async function inspectDownloadUrl(url) {
+  /** @type {DownloadSource} */
   const source = { url, filename: undefined, length: 0, anonymousGetVerified: false, supportsRanges: false, probeUnavailable: false };
   if (!isHttpUrl(url)) return source;
 
@@ -99,6 +147,11 @@ export async function inspectDownloadUrl(url) {
 }
 
 // 分片抽检：部分站点宣称支持 Range 实际不可靠，验证失败就退回单连接。
+/**
+ * @param {string} url
+ * @param {number} length
+ * @returns {Promise<boolean>}
+ */
 export async function verifyRangeSupport(url, length) {
   const offsets = new Set([Math.floor(length / 2), Math.max(0, length - 100)]);
   offsets.delete(0);
@@ -118,6 +171,19 @@ export async function verifyRangeSupport(url, length) {
   return ranges.every(Boolean);
 }
 
+/**
+ * @typedef {object} DownloadOptionInput
+ * @property {string} [filename]
+ * @property {string} [referrer]
+ * @property {string | number} [connectionLimit]
+ * @property {string} [cookieHeader]
+ * @property {string} [userAgent]
+ */
+
+/**
+ * @param {DownloadSource} source
+ * @param {DownloadOptionInput} [input]
+ */
 export function downloadOptions(source, { filename, referrer, connectionLimit, cookieHeader, userAgent } = {}) {
   const options = {};
   if (source.url.startsWith('magnet:')) return options;
