@@ -21,7 +21,6 @@ export function createPopupController({
   const snapshot = ref({ state: 'loading', tasks: undefined });
   const connected = ref(null);
   const showAddModal = ref(false);
-  const detailGid = ref(null);
   const clearing = ref(false);
   const toasts = ref([]);
   const history = ref([0]);
@@ -76,7 +75,6 @@ export function createPopupController({
     config.value = next;
     if (changed) {
       history.value = [0];
-      detailGid.value = null;
       downloadList.setConnection(next);
     }
   }
@@ -131,14 +129,6 @@ export function createPopupController({
     }
   }
 
-  function openDetail({ gid }) {
-    detailGid.value = gid;
-  }
-
-  function closeDetail() {
-    detailGid.value = null;
-  }
-
   function openSettings() {
     view.value = 'settings';
     downloadList.setVisible(false);
@@ -171,9 +161,9 @@ export function createPopupController({
   }
 
   return {
-    config, view, connected, showAddModal, detailGid, clearing, toasts, history, busyGids,
+    config, view, connected, showAddModal, clearing, toasts, history, busyGids,
     rows, listStatus, emptyVisible,
     start, applySettings, showToast, clearAllTasks, addTask, runRowAction,
-    openDetail, closeDetail, openSettings, closeSettings, setVisible
+    openSettings, closeSettings, setVisible
   };
 }

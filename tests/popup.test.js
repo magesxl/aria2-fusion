@@ -60,23 +60,6 @@ test('popup app renders tasks, sparkline, modal and settings with mocked chrome'
   assert.match(document.body.textContent, /已连接/);
   assert.ok(sent.some(message => message.action === 'observeBadge' && message.count === 2));
 
-  // 任务详情展示完整名称、ETA、连接数与 BT 做种/下载者
-  document.querySelector('h3').click();
-  await settle();
-  await settle();
-  assert.match(document.body.textContent, /任务详情/);
-  assert.match(document.body.textContent, /Movie\.mkv/);
-  assert.match(document.body.textContent, /https:\/\/example\.test\/Movie\.mkv/);
-  assert.match(document.body.textContent, /剩余时间/);
-  assert.match(document.body.textContent, /1 小时 0 分/);
-  assert.match(document.body.textContent, /连接数\s*6/);
-  assert.match(document.body.textContent, /做种 \/ 下载者\s*3 \/ 2/);
-  assert.ok(!document.body.textContent.includes('文件列表'));
-  assert.ok(!document.body.textContent.includes('Aria2 选项'));
-  document.querySelector('[title="关闭"]').click();
-  await nextTick();
-  assert.ok(!document.body.textContent.includes('任务详情'));
-
   // 添加任务弹窗校验 + 提交
   document.querySelector('[title="添加任务"]').click();
   await nextTick();

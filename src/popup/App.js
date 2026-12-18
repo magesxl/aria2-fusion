@@ -2,12 +2,11 @@ import { onMounted } from 'vue';
 import { createPopupController } from './popup-controller.js';
 import Sparkline from './Sparkline.js';
 import TaskRow from './TaskRow.js';
-import TaskDetailModal from './TaskDetailModal.js';
 import AddTaskModal from './AddTaskModal.js';
 import SettingsPanel from './SettingsPanel.js';
 
 export default {
-  components: { Sparkline, TaskRow, TaskDetailModal, AddTaskModal, SettingsPanel },
+  components: { Sparkline, TaskRow, AddTaskModal, SettingsPanel },
   setup() {
     const controller = createPopupController();
 
@@ -84,7 +83,7 @@ export default {
         <div class="text-sm text-gray-500" role="status">{{ listStatus }}</div>
         <div class="space-y-3">
           <task-row v-for="row in rows" :key="row.task.gid" :task="row.task" :item="row.item"
-            :busy="busyGids.has(row.task.gid)" @action="runRowAction" @detail="openDetail"></task-row>
+            :busy="busyGids.has(row.task.gid)" @action="runRowAction"></task-row>
         </div>
         <div v-if="emptyVisible" class="flex items-center justify-center h-24 p-2 rounded-lg bg-gray-50">
           <div class="text-center">
@@ -99,9 +98,6 @@ export default {
       </div>
 
       <settings-panel v-if="view === 'settings'" :config="config" @close="closeSettings" @saved="applySettings"></settings-panel>
-
-      <task-detail-modal v-if="detailGid" :config="config" :gid="detailGid"
-        @close="closeDetail"></task-detail-modal>
 
       <add-task-modal v-if="showAddModal" :submit="addTask" @close="showAddModal = false"
         @error="showToast"></add-task-modal>

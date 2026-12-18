@@ -11,7 +11,6 @@ import { createConnectionPoller } from '../src/shared/connection-poller.js';
 import { pendingCount, pendingCountFromStats } from '../src/shared/pending-count.js';
 import { downloadStatus, formatTask, formatBytes, sparklineGeometry, totalSpeed } from '../src/shared/download-view.js';
 import { createTaskCommandHandler, requestTaskCommand, taskCommandAction } from '../src/shared/task-commands.js';
-import { formatDuration, formatTaskDetail, readTaskDetail } from '../src/shared/task-detail.js';
 import { classifyResponse, extensionOf, siteAllows, parseExtensionList, parseSiteList } from '../src/shared/download-rules.js';
 import { createRequestContexts } from '../src/shared/request-context.js';
 import { defaultAria2Config } from '../src/shared/aria2.js';
@@ -351,51 +350,6 @@ test('authenticated downloads carry browser cookies to aria2 and verify there', 
   });
   await handoff(1);
   assert.deepEqual(structuredClone(events), [['add', item.url, 'PC.rar', ['Cookie: id=abc']], ['verify', '1234567890abcdef', 3000000], 'cancel', 'completed']);
-});
-
-test('task detail formats eta, connections, BT peers and full name', async () => {
-  const calls = [];
-  const detail = await readTaskDetail(config, 'g1', undefined, async (_, method, params) => {
-    calls.push([method, params[0]]);
-    switch (method) {
-      case 'aria2.tellStatus':
-        return {
-          gid: 'g1', status: 'active', totalLength: '2000', completedLength: '1000',
-          downloadSpeed: '512', uploadSpeed: '0', eta: '65', connections: '4',
-          infoHash: 'abc', numSeeders: '3', seeder: 'false', dir: 'D:\\dl',
-          files: [{ index: '1', path: 'D:\\dl\\a.mkv', uris: [{ uri: 'https://example.test/a.mkv' }] }]
-        };
-      case 'aria2.getPeers':
-        return [{ seeder: 'true' }, { seeder: 'false' }];
-      default:
-        throw new Error('Unexpected RPC method ' + method);
-    }
-  });
-  const view = formatTaskDetail(detail);
-  assert.deepEqual(calls, [['aria2.tellStatus', 'g1'], ['aria2.getPeers', 'g1']]);
-  assert.equal(view.filename, 'a.mkv');
-  assert.equal(view.url, 'https://example.test/a.mkv');
-  assert.equal(view.statusText, '下载中');
-  assert.equal(view.etaText, '1 分 5 秒');
-  assert.equal(view.connections, 4);
-  assert.equal(view.seedersText, '3');
-  assert.equal(view.leechersText, '1');
-  assert.equal(view.files, undefined);
-  assert.equal(view.options, undefined);
-
-  const noPeers = await readTaskDetail(config, 'g2', undefined, async (_, method) => {
-    if (method === 'aria2.tellStatus') return { gid: 'g2', status: 'complete', infoHash: 'abc', eta: '0' };
-    throw new Error('peers unavailable');
-  });
-  const completeView = formatTaskDetail(noPeers);
-  assert.equal(completeView.filename, '未知文件');
-  assert.equal(completeView.etaText, '已完成');
-  assert.equal(completeView.leechersText, '—');
-  assert.equal(completeView.downloadSpeedText, '0 B/s');
-  assert.equal(completeView.uploadSpeedText, '0 B/s');
-  assert.equal(formatDuration(3661), '1 小时 1 分');
-  assert.equal(formatDuration(45), '45 秒');
-  assert.equal(formatDuration(undefined), '未知');
 });
 
 test('formatTask keeps the existing row display shape', () => {
