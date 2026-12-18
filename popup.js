@@ -33,8 +33,6 @@ document.addEventListener('DOMContentLoaded', async () => {
 // 全局变量
 let heartbeatChart; // 图表对象
 let speedHistory = [0]; // 历史速度数据，初始化为一个点
-let speedMonitorInterval; // 定时器ID
-let speedRequestPending = false;
 const MAX_DATA_POINTS = 30; // 数据点数量
 let clickTooltip = null; // 点击提示元素
 
@@ -181,9 +179,6 @@ function initHeartbeatChart() {
 
   // 添加点击事件监听器
   canvas.addEventListener('click', handleChartClick);
-
-  // 启动定时获取下载速度
-  startSpeedMonitoring();
 }
 
 // 将速度提示重新定位到右上角
@@ -301,55 +296,20 @@ function highlightDataPoint(index) {
   }, 1500);
 }
 
-// 开始监控下载速度
-function startSpeedMonitoring() {
-  // 立即执行一次
-  updateDownloadSpeed();
+// 用任务列表里的速度和状态驱动图表和徽章，不再单独轮询 getGlobalStat。
+function observeSpeed(tasks) {
+  const speed = tasks.reduce((sum, task) => sum + (Number(task.downloadSpeed) || 0), 0);
+  speedHistory.push(speed);
+  if (speedHistory.length > MAX_DATA_POINTS) speedHistory.shift();
+  updateHeartbeatChart(speed);
 
-  // 每秒获取一次下载速度
-  speedMonitorInterval = setInterval(updateDownloadSpeed, 1000);
-}
-
-// 更新下载速度
-function updateDownloadSpeed() {
-  if (speedRequestPending) return;
-  speedRequestPending = true;
-  const config = aria2Config;
-  const observedAt = performance.timeOrigin + performance.now();
-  requestAria2(config, 'aria2.getGlobalStat')
-    .then(task => {
-      if (!sameAria2Connection(config, aria2Config)) return;
-      void chrome.runtime.sendMessage({
-        action: 'observeBadge',
-        connection: { rpcUrl: config.rpcUrl, secret: config.secret },
-        count: getPendingDownloadCount(task),
-        observedAt
-      }).catch(() => {});
-      // 获取下载速度 (字节/秒)
-      const downloadSpeed = parseInt(task.downloadSpeed);
-
-      // 添加新数据
-      speedHistory.push(downloadSpeed);
-
-      // 保持固定数量的数据点
-      if (speedHistory.length > MAX_DATA_POINTS) {
-        speedHistory.shift();
-      }
-
-      // 更新图表显示
-      updateHeartbeatChart(downloadSpeed);
-    }).catch(() => {
-      if (!sameAria2Connection(config, aria2Config)) return;
-
-      // 错误时也添加数据点(0)以保持图表连续性
-      if (speedHistory.length > 0) {
-        speedHistory.push(0);
-        if (speedHistory.length > MAX_DATA_POINTS) {
-          speedHistory.shift();
-        }
-        updateHeartbeatChart(0, true);
-      }
-    }).finally(() => { speedRequestPending = false; });
+  if (!aria2Config) return;
+  void chrome.runtime.sendMessage({
+    action: 'observeBadge',
+    connection: { rpcUrl: aria2Config.rpcUrl, secret: aria2Config.secret },
+    count: tasks.filter(({ status }) => ['active', 'waiting', 'paused'].includes(status)).length,
+    observedAt: performance.timeOrigin + performance.now()
+  }).catch(() => {});
 }
 
 // 更新图表函数
@@ -536,7 +496,6 @@ function setupEventListeners() {
   // 页面关闭前清除定时器
   window.addEventListener('beforeunload', function () {
     downloadList.setVisible(false);
-    clearInterval(speedMonitorInterval);
   });
 }
 
@@ -744,6 +703,7 @@ function renderDownloadSnapshot({ state, tasks }) {
     updateDownloadList(tasks);
     status.textContent = '';
     updateConnectionIndicator(true);
+    observeSpeed(tasks);
   }
 }
 

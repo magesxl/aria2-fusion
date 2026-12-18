@@ -13,13 +13,14 @@ async function readDownloadTasks(config, signal) {
   return results.flatMap(([tasks]) => tasks);
 }
 
-function createDownloadList({ render, read = readDownloadTasks, interval = 1000 }) {
+function createDownloadList({ render, read = readDownloadTasks, interval = 1000, idleInterval = 4000, maxInterval = 30000 }) {
   let config;
   let visible = true;
   let timer;
   let request;
   let refreshRequested = false;
   let tasks;
+  let delay = idleInterval;
 
   async function load() {
     const current = new AbortController();
@@ -30,15 +31,18 @@ function createDownloadList({ render, read = readDownloadTasks, interval = 1000 
       const result = await read(config, current.signal);
       if (request !== current || refreshRequested) return;
       tasks = result;
+      delay = tasks.some(({ status }) => status === 'active') ? interval : idleInterval;
       render({ state: 'ready', tasks });
     } catch {
       if (request !== current || refreshRequested) return;
+      // 出错后指数退避，避免对掉线的 Aria2 持续高频请求。
+      delay = Math.min(delay * 2, maxInterval);
       render({ state: 'error', tasks });
     } finally {
       if (request === current) {
         request = undefined;
         if (refreshRequested) refresh();
-        else timer = setTimeout(refresh, interval);
+        else timer = setTimeout(refresh, delay);
       }
     }
   }
