@@ -92,3 +92,64 @@ test('popup app renders tasks, sparkline, modal and settings with mocked chrome'
 
   app.unmount();
 });
+
+test('popup controller owns list, settings sync and command state', async () => {
+  const window = new Window({ url: 'http://localhost/' });
+  for (const key of ['window', 'document', 'Element', 'HTMLElement', 'SVGElement', 'Node', 'Event', 'MouseEvent']) {
+    globalThis[key] = key === 'window' ? window : window[key];
+  }
+  const config = { rpcUrl: 'http://127.0.0.1:6800/jsonrpc', secret: '', enabled: true, fileSize: 10 };
+  const next = { ...config, rpcUrl: 'http://127.0.0.1:6801/jsonrpc' };
+  const messages = [];
+  const calls = [];
+  let current = config;
+  let render;
+  let onStorage;
+  const { createPopupController } = await import('../src/popup/popup-controller.js');
+  const controller = createPopupController({
+    readConfig: async () => current,
+    sendMessage: async message => {
+      messages.push(structuredClone(message));
+      if (message.command === 'clear') return { success: true, result: { failedGids: ['g2'], historyCleared: false } };
+      return { success: true, result: { oldResultRemoved: true } };
+    },
+    watchStorage: listener => { onStorage = listener; },
+    confirmAction: () => true,
+    createList(options) {
+      render = options.render;
+      return {
+        setConnection: target => calls.push(['setConnection', target.rpcUrl]),
+        setVisible: visible => calls.push(['setVisible', visible]),
+        refresh: () => calls.push(['refresh'])
+      };
+    }
+  });
+
+  await controller.start();
+  assert.deepEqual(calls[0], ['setConnection', config.rpcUrl]);
+
+  render({ state: 'ready', tasks: [{ gid: 'aaaaaaaaaaaaaaaa', status: 'active', downloadSpeed: '100' }] });
+  assert.equal(controller.connected.value, true);
+  assert.equal(controller.rows.value[0].item.filename, '未知文件');
+  assert.deepEqual([...controller.history.value], [0, 100]);
+  const observed = messages.find(message => message.action === 'observeBadge');
+  assert.equal(observed.count, 1);
+  assert.equal(observed.connection.rpcUrl, config.rpcUrl);
+  assert.ok(Number.isFinite(observed.observedAt));
+
+  await controller.clearAllTasks();
+  assert.match(controller.toasts.value.at(-1).message, /1 个任务无法停止，任务历史清除失败/);
+  assert.equal(controller.clearing.value, false);
+
+  current = next;
+  await onStorage({ rpcUrl: next.rpcUrl }, 'sync');
+  assert.deepEqual(calls.at(-1), ['setConnection', next.rpcUrl]);
+  assert.deepEqual([...controller.history.value], [0]);
+
+  await controller.runRowAction({ action: 'pause', gid: 'g1' });
+  assert.ok(messages.some(message => message.command === 'pause' && message.gid === 'g1'));
+  assert.equal(controller.busyGids.size, 0);
+
+  controller.openSettings();
+  assert.deepEqual(calls.at(-1), ['setVisible', false]);
+});

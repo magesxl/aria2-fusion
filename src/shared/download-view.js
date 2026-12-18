@@ -84,15 +84,6 @@ export function formatBytes(bytes, decimals = 2) {
   return parseFloat((bytes / Math.pow(k, i)).toFixed(dm)) + ' ' + sizes[i];
 }
 
-// 未完成任务数：popup 列表与后台徽章共用同一份定义
-export function pendingCount(tasks) {
-  return tasks.filter(({ status }) => ['active', 'waiting', 'paused'].includes(status)).length;
-}
-
-export function pendingCountFromStats(stats) {
-  return Number(stats.numActive) + Number(stats.numWaiting);
-}
-
 export function totalSpeed(tasks) {
   return tasks.reduce((sum, task) => sum + (Number(task.downloadSpeed) || 0), 0);
 }

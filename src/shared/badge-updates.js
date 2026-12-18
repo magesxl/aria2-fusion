@@ -1,6 +1,11 @@
 import { parseAria2Url, requestAria2, sameAria2Connection } from './aria2.js';
-import { pendingCountFromStats } from './download-view.js';
+import { pendingCountFromStats } from './pending-count.js';
 import { createConnectionPoller } from './connection-poller.js';
+
+// 后台与弹窗的 observedAt 必须来自同一时钟才能比较先后。
+export function observationTime() {
+  return performance.timeOrigin + performance.now();
+}
 
 export function createBadgeUpdates({ request = requestAria2, connect, setText }) {
   let connection;
@@ -8,15 +13,12 @@ export function createBadgeUpdates({ request = requestAria2, connect, setText })
   let retryTimer;
   let eventTimer;
   let badgeText;
+  let settingsRead = 0;
 
   function display(text) {
     if (text === badgeText) return;
     setText(text);
     badgeText = text;
-  }
-
-  function now() {
-    return performance.timeOrigin + performance.now();
   }
 
   function publish(current, count, observedAt) {
@@ -35,7 +37,7 @@ export function createBadgeUpdates({ request = requestAria2, connect, setText })
 
   const poller = createConnectionPoller({
     async fetch(config, signal) {
-      const observedAt = now();
+      const observedAt = observationTime();
       const stats = await request(config, 'aria2.getGlobalStat', [], signal).catch(() => undefined);
       return { observedAt, count: stats ? pendingCountFromStats(stats) : 0 };
     },
@@ -77,7 +79,7 @@ export function createBadgeUpdates({ request = requestAria2, connect, setText })
 
   function setConnection(config) {
     if (sameAria2Connection(connection?.config, config)) return false;
-    connection = { config, startedAt: now(), observedAt: -Infinity };
+    connection = { config, startedAt: observationTime(), observedAt: -Infinity };
     poller.setConnection(config);
     clearTimeout(retryTimer);
     clearTimeout(eventTimer);
@@ -93,5 +95,16 @@ export function createBadgeUpdates({ request = requestAria2, connect, setText })
     return true;
   }
 
-  return { setConnection, observe, refresh };
+  // 丢弃过期的设置读取，只有最后一次读取结果能切换连接。
+  async function syncConfig(readConfig, reload = false) {
+    const read = ++settingsRead;
+    try {
+      const config = await readConfig();
+      if (read === settingsRead && !setConnection(config) && reload) void refresh();
+    } catch {
+      // The next storage change or alarm can retry.
+    }
+  }
+
+  return { setConnection, observe, refresh, syncConfig };
 }

@@ -10,7 +10,7 @@ export function vueTemplatePlugin() {
         let source = await Bun.file(args.path).text();
         const marker = 'template: `';
         const start = source.lastIndexOf(marker);
-        if (start < 0) return undefined;
+        if (start < 0) return { contents: source, loader: 'js' };
         const contentStart = start + marker.length;
         const end = source.indexOf('`', contentStart);
         if (end < 0) throw new Error('unterminated template in ' + args.path);

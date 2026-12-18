@@ -35,25 +35,44 @@ Aria2 Fusion 是一款以浏览器扩展形式呈现的现代风格 Aria2 下载
 ## 项目结构
 ```plaintext
 aria2-fusion/
-├── background.js         # 注册 Chrome 事件与弹窗消息，协调后台模块。
-├── aria2.js               # 后台和弹窗共用的设置与 RPC 请求。
-├── aria2-tasks.js         # 在指定连接上创建、暂停、删除、重试和批量清理任务。
-├── download-source.js    # 探测下载地址、文件名与 HTTP Range 支持。
-├── download-handoff.js   # 将 Chrome 下载接管到 aria2，处理并发事件和失败补偿。
-├── badge-updates.js      # 合并后台刷新与弹窗统计，更新工具栏徽章。
-├── download-list.js      # 读取任务快照，调度刷新并保留上次读取结果。
-├── popup.js              # 控制弹出窗口的逻辑。
-├── manifest.json         # Chrome扩展的清单文件，定义了扩展的基本信息
-├── LICENSE               # 项目的许可证文件，规定了项目代码的使用、修改和分发规则。
-├── popup.html            # 弹出窗口的HTML文件
-├── README.md             # 项目的说明文档，简要介绍了该项目是一个aria2下载管理器。
-├── tailwind.min.css      # 压缩后的Tailwind CSS文件，用于为项目提供样式支持。
-├── .git/                 # Git版本控制系统的文件夹，包含项目的版本控制信息。
-├── js/                   # 存放JavaScript库文件的文件夹
-│   ├── mustache.min.js   # 早期版本使用的模板库。
-│   └── chart.umd.js      # Chart.js图表库的UMD版本文件，用于在项目中创建和展示图表。
-├── icons/                # 存放项目图标文件的文件夹，包含不同尺寸的图标（如16x16、32x32等）。
-└── svg/                  # 存放SVG图标文件的文件夹，可能用于页面中的图标展示。
+├── build.js                  # Bun 构建脚本，把弹窗与 Service Worker 打包到 dist/。
+├── vue-template-plugin.js    # 构建期把 Vue 模板字符串编译成 render 函数。
+├── manifest.json             # Chrome 扩展清单，构建时拷入 dist/。
+├── package.json              # 依赖与脚本（bun run build / bun test）。
+├── icons/                    # 扩展图标。
+├── svg/                      # 图标的 SVG 源文件。
+├── docs/                     # 构建与打包说明。
+├── tests/
+│   ├── architecture.test.js  # 共享模块的逻辑回归测试。
+│   ├── popup.test.js         # 弹窗挂载与 controller 测试（happy-dom）。
+│   └── preload.js            # 测试前注册 Vue 模板插件。
+├── src/
+│   ├── background.js         # Service Worker：注册 Chrome 事件，组装后台模块。
+│   ├── shared/               # 后台与弹窗共用的纯逻辑模块。
+│   │   ├── aria2.js              # 设置读写、RPC 请求、连接比较与地址校验。
+│   │   ├── aria2-tasks.js        # 在指定连接上创建、暂停、删除、重试和批量清理任务。
+│   │   ├── download-source.js    # 探测下载地址、文件名、Cookie 与 HTTP Range 支持。
+│   │   ├── download-submission.js # 下载入口共用流程：探测 → Cookie → 参数 → 提交任务。
+│   │   ├── download-handoff.js   # 将 Chrome 下载接管到 aria2，处理并发事件和失败补偿。
+│   │   ├── local-folder.js       # 判断本机 aria2 并生成可打开的 file:// 目录地址。
+│   │   ├── badge-updates.js      # 合并后台刷新与弹窗统计，更新工具栏徽章与观测时钟。
+│   │   ├── connection-poller.js  # 按连接合并轮询请求，丢弃旧结果。
+│   │   ├── download-list.js      # 读取任务快照，调度刷新并保留上次读取结果。
+│   │   ├── download-view.js      # 任务显示格式化与 sparkline 几何。
+│   │   ├── pending-count.js      # 未完成任务数的共用状态定义。
+│   │   └── task-commands.js      # 弹窗与后台之间的任务命令协议与处理。
+│   └── popup/                # Vue 3 弹窗。
+│       ├── main.js               # 挂载入口。
+│       ├── App.js                # 顶部栏与模板，编排交给 popup-controller。
+│       ├── popup-controller.js   # 弹窗状态与编排（可注入依赖，直接单测）。
+│       ├── AddTaskModal.js       # 添加任务弹窗。
+│       ├── SettingsPanel.js      # 设置面板。
+│       ├── TaskRow.js            # 单个任务行。
+│       ├── Sparkline.js          # 下载速度心跳图。
+│       ├── popup.html            # 弹窗 HTML。
+│       └── tailwind.min.css      # 压缩后的 Tailwind CSS。
+├── LICENSE
+└── README.md
 ```
 
 ## 安装与使用

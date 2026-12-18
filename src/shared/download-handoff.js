@@ -1,7 +1,7 @@
 import { sameAria2Connection } from './aria2.js';
-import { downloadOptions, filenameFromPath, isHttpUrl, readCookieHeader } from './download-source.js';
+import { filenameFromPath, isHttpUrl } from './download-source.js';
 
-export function createDownloadHandoff({ readConfig, downloads, inspect, tasksFor, report, cookies }) {
+export function createDownloadHandoff({ readConfig, downloads, submission, tasksFor, report }) {
   const pending = new Set();
   const changed = new Set();
 
@@ -52,7 +52,7 @@ export function createDownloadHandoff({ readConfig, downloads, inspect, tasksFor
       const url = download?.finalUrl || download?.url;
       if (!isEligible(download, config, url)) return;
 
-      let source = await inspect(url);
+      let source = await submission.inspect(url);
       // 探测不可用或匿名探测被登录页挡住时，沿用已知总大小交给 aria2 验证，失败就回滚。
       const verifyInAria2 = !source.anonymousGetVerified && download.totalBytes > 0 && isHttpUrl(url);
       if (verifyInAria2) {
@@ -63,12 +63,10 @@ export function createDownloadHandoff({ readConfig, downloads, inspect, tasksFor
       if (!await isStillEligible(id, config, url, source)) return;
 
       tasks = tasksFor(config);
-      const options = downloadOptions(source, {
-        filename: filenameFromPath(download.filename) || source.filename,
-        referrer: download.referrer,
-        cookieHeader: await readCookieHeader(cookies, source.url)
+      gid = await submission.add(tasks, source, {
+        filename: filenameFromPath(download.filename),
+        referrer: download.referrer
       });
-      gid = await tasks.add([source.url], options);
       if (verifyInAria2) await tasks.verifyTransfer(gid, source.length);
       if (!await isStillEligible(id, config, url, source)) {
         if (await discard(tasks, gid)) gid = undefined;

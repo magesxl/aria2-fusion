@@ -12,6 +12,11 @@ export function isHttpUrl(value) {
   return /^https?:\/\//i.test(value || '');
 }
 
+export function parseConnectionLimit(value) {
+  const limit = Number(value);
+  return Number.isInteger(limit) && limit >= 1 && limit <= 16 ? limit : undefined;
+}
+
 function percentDecode(value) {
   if (!value || !/%[0-9a-f]{2}/i.test(value)) return value;
   try {

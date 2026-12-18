@@ -1,4 +1,5 @@
 import { ref } from 'vue';
+import { parseConnectionLimit } from '../shared/download-source.js';
 
 export default {
   props: { submit: { type: Function, required: true } },
@@ -17,8 +18,8 @@ export default {
         emit('error', '请输入下载链接');
         return;
       }
-      const count = Number(connections.value);
-      if (!Number.isInteger(count) || count < 1 || count > 16) {
+      const count = parseConnectionLimit(connections.value);
+      if (!count) {
         emit('error', '连接数须为 1 至 16 的整数');
         return;
       }

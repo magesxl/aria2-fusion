@@ -1,6 +1,7 @@
-import { affectsAria2Config, parseAria2Url, readAria2Config, sameAria2Connection } from './shared/aria2.js';
-import { downloadOptions, inspectDownloadUrl, parseDownloadUrl, readCookieHeader } from './shared/download-source.js';
+import { affectsAria2Config, readAria2Config } from './shared/aria2.js';
 import { createAria2Tasks } from './shared/aria2-tasks.js';
+import { createDownloadSubmission } from './shared/download-submission.js';
+import { createLocalFolderOpener } from './shared/local-folder.js';
 import { createDownloadHandoff } from './shared/download-handoff.js';
 import { createBadgeUpdates } from './shared/badge-updates.js';
 import { createTaskCommandHandler, taskCommandAction } from './shared/task-commands.js';
@@ -10,24 +11,15 @@ const badge = createBadgeUpdates({
   connect: url => new WebSocket(url),
   setText: text => { void chrome.action.setBadgeText({ text }); }
 });
-let badgeSettingsRead = 0;
+const configureBadge = reload => badge.syncConfig(readAria2Config, reload);
 
-async function configureBadge(refresh = false) {
-  const read = ++badgeSettingsRead;
-  try {
-    const config = await readAria2Config();
-    if (read === badgeSettingsRead && !badge.setConnection(config) && refresh) void badge.refresh();
-  } catch {
-    // The next storage change or alarm can retry.
-  }
-}
+const submission = createDownloadSubmission({ cookies: chrome.cookies });
 
 const handOffBrowserDownload = createDownloadHandoff({
   readConfig: readAria2Config,
   downloads: chrome.downloads,
-  inspect: inspectDownloadUrl,
+  submission,
   tasksFor: createAria2Tasks,
-  cookies: chrome.cookies,
   report(outcome) {
     switch (outcome) {
       case 'completed':
@@ -79,7 +71,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   if (!url) return;
   try {
     const config = await readAria2Config();
-    await submitDownload(createAria2Tasks(config), url, {}, info.frameUrl || info.pageUrl || tab?.url);
+    await submission.submit(createAria2Tasks(config), url, {}, info.frameUrl || info.pageUrl || tab?.url);
     void badge.refresh();
     showNotification('下载已添加', '下载已发送到 Aria2。');
   } catch {
@@ -90,8 +82,11 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
 const taskCommands = createTaskCommandHandler({
   readConfig: readAria2Config,
   tasksFor: createAria2Tasks,
-  submit: submitDownload,
-  openFolder: openLocalDownloadFolder
+  submit: submission.submit,
+  openFolder: createLocalFolderOpener({
+    isAllowedFileSchemeAccess: () => chrome.extension.isAllowedFileSchemeAccess(),
+    createTab: options => chrome.tabs.create(options)
+  })
 });
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
@@ -107,39 +102,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   });
   return true;
 });
-
-async function submitDownload(tasks, url, input = {}, referrer) {
-  const source = await inspectDownloadUrl(parseDownloadUrl(url).href);
-  const connectionLimit = Number(input.maxConnectionPerServer);
-  const options = downloadOptions(source, {
-    filename: source.filename,
-    referrer,
-    cookieHeader: await readCookieHeader(chrome.cookies, source.url),
-    connectionLimit: Number.isInteger(connectionLimit) && connectionLimit >= 1 && connectionLimit <= 16
-      ? connectionLimit : undefined
-  });
-  const position = input.priority === '2' ? 0 : input.priority === '1' ? 1 : undefined;
-  return tasks.add([source.url], options, position);
-}
-
-async function openLocalDownloadFolder(config, directory) {
-  const { hostname } = parseAria2Url(config.rpcUrl);
-  if (hostname !== 'localhost' && hostname !== '[::1]' && !/^127(?:\.\d{1,3}){3}$/.test(hostname)) {
-    throw new Error('下载目录位于 Aria2 服务器：' + directory);
-  }
-
-  const normalized = directory.replace(/\\/g, '/');
-  const drive = normalized.match(/^([a-z]:)\//i);
-  if ((!drive && !normalized.startsWith('/')) || normalized.startsWith('//')) {
-    throw new Error('无法打开下载目录：' + directory);
-  }
-  const segments = normalized.slice(drive ? drive[0].length : 1).split('/').filter(Boolean);
-  const path = (drive ? drive[1] + '/' : '') + segments.map(encodeURIComponent).join('/');
-  if (!await chrome.extension.isAllowedFileSchemeAccess()) {
-    throw new Error('请在扩展详情中开启“允许访问文件网址”。下载目录：' + directory);
-  }
-  await chrome.tabs.create({ url: 'file:///' + (path && !path.endsWith('/') ? path + '/' : path) });
-}
 
 function showNotification(title, message) {
   chrome.notifications.create({

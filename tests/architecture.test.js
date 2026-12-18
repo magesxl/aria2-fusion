@@ -3,10 +3,13 @@ import { test } from 'bun:test';
 import { createAria2Tasks } from '../src/shared/aria2-tasks.js';
 import { downloadOptions, filenameFromDisposition, inspectDownloadUrl, readCookieHeader } from '../src/shared/download-source.js';
 import { createDownloadHandoff } from '../src/shared/download-handoff.js';
+import { createDownloadSubmission } from '../src/shared/download-submission.js';
+import { createLocalFolderOpener } from '../src/shared/local-folder.js';
 import { createDownloadList } from '../src/shared/download-list.js';
-import { createBadgeUpdates } from '../src/shared/badge-updates.js';
+import { createBadgeUpdates, observationTime } from '../src/shared/badge-updates.js';
 import { createConnectionPoller } from '../src/shared/connection-poller.js';
-import { downloadStatus, formatTask, formatBytes, pendingCount, pendingCountFromStats, sparklineGeometry, totalSpeed } from '../src/shared/download-view.js';
+import { pendingCount, pendingCountFromStats } from '../src/shared/pending-count.js';
+import { downloadStatus, formatTask, formatBytes, sparklineGeometry, totalSpeed } from '../src/shared/download-view.js';
 import { createTaskCommandHandler, requestTaskCommand, taskCommandAction } from '../src/shared/task-commands.js';
 
 const config = { rpcUrl: 'http://127.0.0.1:6800/jsonrpc', secret: 'fixture', enabled: true, fileSize: 1 };
@@ -85,11 +88,13 @@ test('coalesced Chrome events roll back on the original connection', async () =>
       async cancel() { events.push('cancel'); },
       async erase() {}
     },
-    inspect: async url => ({
-      url,
-      length: item.totalBytes,
-      anonymousGetVerified: true,
-      supportsRanges: false
+    submission: createDownloadSubmission({
+      inspect: async url => ({
+        url,
+        length: item.totalBytes,
+        anonymousGetVerified: true,
+        supportsRanges: false
+      })
     }),
     tasksFor(target) {
       return {
@@ -159,7 +164,7 @@ test('handoff uses a verified Release redirect when a later range probe times ou
       },
       erase: async () => events.push('erase')
     },
-    inspect: inspectDownloadUrl,
+    submission: createDownloadSubmission({ inspect: inspectDownloadUrl }),
     tasksFor: () => ({
       add: async (uris, options) => {
         events.push(['add', ...uris, options.out, options.split]);
@@ -193,10 +198,12 @@ test('a timed-out GitHub asset probe keeps Chrome running until aria2 verifies t
       },
       async erase() {}
     },
-    async inspect(url) {
-      assert.equal(url, asset);
-      return { url, probeUnavailable: true };
-    },
+    submission: createDownloadSubmission({
+      async inspect(url) {
+        assert.equal(url, asset);
+        return { url, probeUnavailable: true };
+      }
+    }),
     tasksFor: () => ({
       async add(uris, options) {
         events.push(['add', ...uris, options.split]);
@@ -320,8 +327,10 @@ test('authenticated downloads carry browser cookies to aria2 and verify there', 
       },
       async erase() {}
     },
-    inspect: async url => ({ url, anonymousGetVerified: false, probeUnavailable: false }),
-    cookies: { getAll: async () => [{ name: 'id', value: 'abc' }] },
+    submission: createDownloadSubmission({
+      inspect: async url => ({ url, anonymousGetVerified: false, probeUnavailable: false }),
+      cookies: { getAll: async () => [{ name: 'id', value: 'abc' }] }
+    }),
     tasksFor: () => ({
       async add(uris, options) {
         events.push(['add', ...uris, options.out, options.header]);
@@ -485,3 +494,69 @@ test('sparkline geometry maps history into the 96x24 box', () => {
   assert.equal(single.points.length, 1);
   assert.equal(single.points[0].y, 21);
 });
+
+test('download submission builds options and priority from one interface', async () => {
+  const added = [];
+  const submission = createDownloadSubmission({
+    inspect: async url => ({ url, filename: 'probe.bin', length: 5, anonymousGetVerified: true, supportsRanges: true }),
+    cookies: { getAll: async () => [{ name: 'sid', value: '1' }] }
+  });
+  const tasks = { add: async (uris, options, position) => { added.push({ uris, options, position }); return 'gid'; } };
+
+  await submission.submit(tasks, 'https://example.test/a.bin', { maxConnectionPerServer: '4', priority: '2' }, 'https://ref.test/page');
+  assert.deepEqual(structuredClone(added[0]), {
+    uris: ['https://example.test/a.bin'],
+    options: { out: 'probe.bin', 'max-connection-per-server': '4', header: ['Cookie: sid=1'], referer: 'https://ref.test/' },
+    position: 0
+  });
+
+  await submission.submit(tasks, 'https://example.test/b.bin', { maxConnectionPerServer: '99' });
+  assert.equal(added[1].options['max-connection-per-server'], undefined);
+  assert.equal(added[1].position, undefined);
+});
+
+test('local folder opener restricts remote aria2 and encodes the path', async () => {
+  const tabs = [];
+  const opener = createLocalFolderOpener({
+    isAllowedFileSchemeAccess: async () => true,
+    createTab: async options => tabs.push(options)
+  });
+  await opener(config, 'D:\\dl\\中文 目录');
+  assert.deepEqual(structuredClone(tabs), [{ url: 'file:///D:/dl/%E4%B8%AD%E6%96%87%20%E7%9B%AE%E5%BD%95/' }]);
+  await assert.rejects(() => opener({ ...config, rpcUrl: 'http://nas.test:6800/jsonrpc' }, 'D:\\dl'), /下载目录位于 Aria2 服务器/);
+  await assert.rejects(() => opener(config, '//dl'), /无法打开下载目录/);
+
+  const denied = createLocalFolderOpener({
+    isAllowedFileSchemeAccess: async () => false,
+    createTab: async () => { throw new Error('should not open'); }
+  });
+  await assert.rejects(() => denied(config, '/dl'), /允许访问文件网址/);
+});
+
+test('badge config sync discards stale settings reads', async () => {
+  const texts = [];
+  const badge = createBadgeUpdates({
+    request: () => new Promise(() => {}),
+    connect: () => ({ close() {} }),
+    setText: text => texts.push(text)
+  });
+  const reads = [];
+  const readConfig = () => {
+    const pending = Promise.withResolvers();
+    reads.push(pending);
+    return pending.promise;
+  };
+  const stale = badge.syncConfig(readConfig);
+  const fresh = badge.syncConfig(readConfig);
+  reads[1].resolve(next);
+  await flush();
+  reads[0].resolve(config);
+  await stale;
+  await fresh;
+
+  const observedAt = observationTime() + 1000;
+  badge.observe(config, 3, observedAt);
+  badge.observe(next, 2, observedAt);
+  assert.deepEqual(texts, ['', '2']);
+});
+
