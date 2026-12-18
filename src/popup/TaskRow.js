@@ -3,7 +3,7 @@ import { downloadStatus } from '../shared/download-view.js';
 
 export default {
   props: { task: Object, item: Object, busy: Boolean },
-  emits: ['action'],
+  emits: ['action', 'detail'],
   setup(props, { emit }) {
     const root = ref(null);
     const status = computed(() => props.task.status);
@@ -21,15 +21,19 @@ export default {
       emit('action', { action: name, gid: props.task.gid });
     }
 
-    return { root, style, shows, action };
+    function detail() {
+      emit('detail', { gid: props.task.gid });
+    }
+
+    return { root, style, shows, action, detail };
   },
   template: `
     <div ref="root" class="relative p-4 bg-white rounded-lg border border-gray-200 shadow-sm hover:shadow-md transition-shadow">
       <div v-if="busy" class="absolute inset-0 bg-black/10 flex items-center justify-center rounded-lg z-10" role="status">处理中…</div>
       <div class="flex justify-between items-start mb-2">
-        <div class="truncate flex-1 pr-2">
-          <h3 class="font-medium truncate text-gray-800">{{ item.filename }}</h3>
-          <p class="text-xs text-gray-500 mt-0.5 truncate">{{ item.url }}</p>
+        <div class="truncate flex-1 pr-2" style="cursor: pointer" @click="detail">
+          <h3 class="font-medium truncate text-gray-800" :title="item.filename">{{ item.filename }}</h3>
+          <p class="text-xs text-gray-500 mt-0.5 truncate" :title="item.url">{{ item.url }}</p>
         </div>
         <div class="flex items-center gap-1">
           <button v-if="shows('active', 'waiting')" class="p-1.5 rounded-lg hover:bg-gray-100 transition-all"
