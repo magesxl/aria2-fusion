@@ -50,6 +50,55 @@ test('retry reports the replacement even if removing the old result fails', asyn
   assert.deepEqual(calls.slice(-2), ['aria2.addUri', 'aria2.removeDownloadResult']);
 });
 
+test('removing a waiting or paused GID only calls forceRemove', async () => {
+  for (const statusValue of ['paused', 'waiting']) {
+    const calls = [];
+    const tasks = createAria2Tasks(config, async (_, method, params) => {
+      calls.push(method);
+      switch (method) {
+        case 'aria2.tellStatus':
+          return { status: statusValue };
+        case 'aria2.forceRemove':
+          return params[0];
+        default:
+          throw new Error('Unexpected RPC method ' + method);
+      }
+    });
+
+    await tasks.remove('e5f1251885584705');
+    assert.deepEqual(calls, ['aria2.tellStatus', 'aria2.forceRemove']);
+  }
+
+  const missing = createAria2Tasks(config, async (_, method, params) => {
+    assert.equal(method, 'aria2.tellStatus');
+    throw new Error(`GID ${params[0]} is not found`);
+  });
+  await missing.remove('e5f1251885584705');
+});
+
+test('remove waits for an active GID to stop and then removes its result', async () => {
+  const calls = [];
+  let statusReads = 0;
+  const tasks = createAria2Tasks(config, async (_, method, params) => {
+    calls.push(method);
+    switch (method) {
+      case 'aria2.tellStatus':
+        statusReads += 1;
+        return { status: statusReads < 3 ? 'active' : 'removed' };
+      case 'aria2.forceRemove':
+      case 'aria2.removeDownloadResult':
+        return method === 'aria2.forceRemove' ? params[0] : 'OK';
+      default:
+        throw new Error('Unexpected RPC method ' + method);
+    }
+  });
+
+  await tasks.remove('e5f1251885584705');
+  assert.deepEqual(calls, [
+    'aria2.tellStatus', 'aria2.forceRemove', 'aria2.tellStatus', 'aria2.tellStatus', 'aria2.removeDownloadResult'
+  ]);
+});
+
 test('clear collects waiting pages before stopping tasks and reports each failure', async () => {
   const calls = [];
   const tasks = createAria2Tasks(config, async (_, method, params) => {

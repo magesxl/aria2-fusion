@@ -2,7 +2,7 @@ import { computed, ref, watch } from 'vue';
 import { downloadStatus } from '../shared/download-view.js';
 
 export default {
-  props: { task: Object, item: Object, busy: Boolean },
+  props: { task: Object, item: Object, busy: Boolean, masked: Boolean },
   emits: ['action'],
   setup(props, { emit }) {
     const root = ref(null);
@@ -25,7 +25,7 @@ export default {
   },
   template: `
     <div ref="root" class="relative p-4 bg-white rounded-lg border border-gray-200 shadow-sm hover:shadow-md transition-shadow">
-      <div v-if="busy" class="absolute inset-0 bg-black/10 flex items-center justify-center rounded-lg z-10" role="status">处理中…</div>
+      <div v-if="busy && masked" class="absolute inset-0 bg-black/10 flex items-center justify-center rounded-lg z-10" role="status">处理中…</div>
       <div class="flex justify-between items-start mb-2">
         <div class="truncate flex-1 pr-2">
           <h3 class="font-medium truncate text-gray-800">{{ item.filename }}</h3>

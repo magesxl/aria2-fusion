@@ -26,6 +26,7 @@ export function createPopupController({
   const toasts = ref([]);
   const history = ref([0]);
   const busyGids = reactive(new Set());
+  const maskedGids = reactive(new Set());
   let nextToastId = 0;
 
   const rows = computed(() => {
@@ -118,7 +119,9 @@ export function createPopupController({
     if (!config.value || busyGids.has(gid)) return;
     // 打开文件夹是只读操作，不遮罩任务行，也不需要刷新列表。
     const blocking = action !== 'open';
+    const masked = !['open', 'pause', 'resume'].includes(action);
     if (blocking) busyGids.add(gid);
+    if (masked) maskedGids.add(gid);
     try {
       const result = await sendTaskCommand(action, { gid });
       if (action === 'retry' && !result.oldResultRemoved) {
@@ -129,6 +132,7 @@ export function createPopupController({
     } finally {
       if (blocking) {
         busyGids.delete(gid);
+        maskedGids.delete(gid);
         downloadList.refresh();
       }
     }
@@ -167,7 +171,7 @@ export function createPopupController({
   }
 
   return {
-    config, view, connected, showAddModal, clearing, toasts, history, busyGids,
+    config, view, connected, showAddModal, clearing, toasts, history, busyGids, maskedGids,
     rows, listStatus, emptyVisible,
     start, applySettings, showToast, clearAllTasks, addTask, runRowAction,
     openSettings, closeSettings, setVisible

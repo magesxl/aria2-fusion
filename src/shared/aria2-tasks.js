@@ -1,8 +1,19 @@
 import { requestAria2 } from './aria2.js';
 import { parseDownloadUrl } from './download-source.js';
 
+const gidMissingPattern = /^GID .+ is not found$/;
+
 export function createAria2Tasks(config, request = requestAria2) {
   const rpc = (method, params, signal) => request(config, method, params, signal);
+
+  async function currentStatus(gid) {
+    try {
+      return (await rpc('aria2.tellStatus', [gid, ['status']])).status;
+    } catch (error) {
+      if (gidMissingPattern.test(error?.message || '')) return undefined;
+      throw error;
+    }
+  }
 
   async function add(uris, options, position) {
     const params = [uris, options];
@@ -14,50 +25,70 @@ export function createAria2Tasks(config, request = requestAria2) {
     return gid;
   }
 
-  async function stop(gid) {
-    const status = async () => (await rpc('aria2.tellStatus', [gid, ['status']])).status;
-    const isTerminal = state => ['complete', 'error', 'removed'].includes(state);
+  async function forceRemove(gid) {
     try {
       await rpc('aria2.forceRemove', [gid]);
     } catch (error) {
-      if (!isTerminal(await status())) throw error;
-      return;
+      if (!gidMissingPattern.test(error?.message || '')) throw error;
     }
+  }
 
+  async function stopActive(gid) {
+    await forceRemove(gid);
     for (let attempt = 0; attempt < 12; attempt++) {
-      if (isTerminal(await status())) return;
+      const status = await currentStatus(gid);
+      if (status === undefined || ['complete', 'error', 'removed'].includes(status)) return;
       await new Promise(resolve => setTimeout(resolve, 200));
     }
     throw new Error('任务仍在停止，请稍后刷新');
   }
 
-  function removeResult(gid) {
-    return rpc('aria2.removeDownloadResult', [gid]);
+  async function removeResult(gid) {
+    try {
+      await rpc('aria2.removeDownloadResult', [gid]);
+    } catch (error) {
+      if (!gidMissingPattern.test(error?.message || '')) throw error;
+    }
   }
 
   async function remove(gid) {
-    const task = await rpc('aria2.tellStatus', [gid, ['status']]);
-    if (['active', 'waiting', 'paused'].includes(task.status)) await stop(gid);
+    const status = await currentStatus(gid);
+    if (status === undefined) return;
+    if (status === 'active') {
+      await stopActive(gid);
+      await removeResult(gid);
+      return;
+    }
+    if (status === 'waiting' || status === 'paused') {
+      await forceRemove(gid);
+      return;
+    }
     await removeResult(gid);
   }
 
   async function clear() {
     const active = await rpc('aria2.tellActive', [['gid']]);
-    const targets = new Set();
+    const waiting = [];
     const pageSize = 1000;
 
     // 先收集队列，避免删除任务时分页偏移改变。
     for (let offset = 0; ; offset += pageSize) {
       const page = await rpc('aria2.tellWaiting', [offset, pageSize, ['gid']]);
-      for (const { gid } of page) targets.add(gid);
+      for (const { gid } of page) waiting.push(gid);
       if (page.length < pageSize) break;
     }
-    for (const { gid } of active) targets.add(gid);
 
     const failedGids = [];
-    for (const gid of targets) {
+    for (const { gid } of active) {
       try {
-        await stop(gid);
+        await stopActive(gid);
+      } catch {
+        failedGids.push(gid);
+      }
+    }
+    for (const gid of waiting) {
+      try {
+        await forceRemove(gid);
       } catch {
         failedGids.push(gid);
       }

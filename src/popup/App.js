@@ -83,7 +83,7 @@ export default {
         <div class="text-sm text-gray-500" role="status">{{ listStatus }}</div>
         <div class="space-y-3">
           <task-row v-for="row in rows" :key="row.task.gid" :task="row.task" :item="row.item"
-            :busy="busyGids.has(row.task.gid)" @action="runRowAction"></task-row>
+            :busy="busyGids.has(row.task.gid)" :masked="maskedGids.has(row.task.gid)" @action="runRowAction"></task-row>
         </div>
         <div v-if="emptyVisible" class="flex items-center justify-center h-24 p-2 rounded-lg bg-gray-50">
           <div class="text-center">

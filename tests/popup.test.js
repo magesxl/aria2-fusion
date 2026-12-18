@@ -152,6 +152,7 @@ test('popup controller owns list, settings sync and command state', async () => 
   await controller.runRowAction({ action: 'pause', gid: 'g1' });
   assert.ok(messages.some(message => message.command === 'pause' && message.gid === 'g1'));
   assert.equal(controller.busyGids.size, 0);
+  assert.equal(controller.maskedGids.size, 0);
 
   // 打开文件夹不遮罩、不刷新列表
   const callsBeforeOpen = calls.length;
@@ -161,6 +162,44 @@ test('popup controller owns list, settings sync and command state', async () => 
 
   controller.openSettings();
   assert.deepEqual(calls.at(-1), ['setVisible', false]);
+});
+
+test('popup controller masks only remove and retry rows while busy', async () => {
+  const window = new Window({ url: 'http://localhost/' });
+  for (const key of ['window', 'document', 'Element', 'HTMLElement', 'SVGElement', 'Node', 'Event', 'MouseEvent']) {
+    globalThis[key] = key === 'window' ? window : window[key];
+  }
+  const config = { rpcUrl: 'http://127.0.0.1:6800/jsonrpc', secret: '', enabled: true, fileSize: 10 };
+  const pending = [];
+  const { createPopupController } = await import('../src/popup/popup-controller.js');
+  const controller = createPopupController({
+    readConfig: async () => config,
+    sendMessage: () => {
+      const request = Promise.withResolvers();
+      pending.push(request);
+      return request.promise;
+    },
+    watchStorage: () => {},
+    confirmAction: () => true,
+    createList: () => ({ setConnection: () => {}, setVisible: () => {}, refresh: () => {} })
+  });
+  await controller.start();
+
+  const actions = [
+    ['pause', false],
+    ['resume', false],
+    ['remove', true],
+    ['retry', true]
+  ];
+  for (const [action, masked] of actions) {
+    const running = controller.runRowAction({ action, gid: 'g1' });
+    assert.equal(controller.busyGids.has('g1'), true);
+    assert.equal(controller.maskedGids.has('g1'), masked);
+    pending.at(-1).resolve({ success: true, result: { oldResultRemoved: true } });
+    await running;
+    assert.equal(controller.busyGids.has('g1'), false);
+    assert.equal(controller.maskedGids.has('g1'), false);
+  }
 });
 
 test('popup controller discards stale settings reads', async () => {
