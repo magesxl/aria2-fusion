@@ -1,6 +1,8 @@
-const taskCommandAction = 'taskCommand';
+import { sameAria2Connection } from './aria2.js';
 
-function taskCommandMessage(config, command, payload = {}) {
+export const taskCommandAction = 'taskCommand';
+
+export function taskCommandMessage(config, command, payload = {}) {
   return {
     action: taskCommandAction,
     command,
@@ -9,13 +11,13 @@ function taskCommandMessage(config, command, payload = {}) {
   };
 }
 
-async function requestTaskCommand(sendMessage, config, command, payload) {
+export async function requestTaskCommand(sendMessage, config, command, payload) {
   const response = await sendMessage(taskCommandMessage(config, command, payload));
   if (!response?.success) throw new Error(response?.error || '后台未返回操作结果');
   return response.result;
 }
 
-function createTaskCommandHandler({ readConfig, tasksFor, submit, openFolder }) {
+export function createTaskCommandHandler({ readConfig, tasksFor, submit, openFolder }) {
   const commands = {
     add: (tasks, message) => submit(tasks, message.url, message.options),
     pause: (tasks, message) => tasks.pause(message.gid),

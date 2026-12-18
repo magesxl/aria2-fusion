@@ -1,27 +1,20 @@
-const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
-const { performance } = require('node:perf_hooks');
-const test = require('node:test');
-const vm = require('node:vm');
+import assert from 'node:assert/strict';
+import { test } from 'bun:test';
+import { createAria2Tasks } from '../src/shared/aria2-tasks.js';
+import { downloadOptions, filenameFromDisposition, inspectDownloadUrl, readCookieHeader } from '../src/shared/download-source.js';
+import { createDownloadHandoff } from '../src/shared/download-handoff.js';
+import { createDownloadList } from '../src/shared/download-list.js';
+import { createBadgeUpdates } from '../src/shared/badge-updates.js';
+import { createConnectionPoller } from '../src/shared/connection-poller.js';
+import { downloadStatus, formatTask, formatBytes, pendingCount, pendingCountFromStats, sparklineGeometry, totalSpeed } from '../src/shared/download-view.js';
+import { createTaskCommandHandler, requestTaskCommand, taskCommandAction } from '../src/shared/task-commands.js';
 
-const scripts = ['aria2.js', 'connection-poller.js', 'download-source.js', 'download-view.js', 'aria2-tasks.js', 'download-handoff.js', 'download-list.js', 'badge-updates.js', 'task-commands.js'];
 const config = { rpcUrl: 'http://127.0.0.1:6800/jsonrpc', secret: 'fixture', enabled: true, fileSize: 1 };
 const next = { ...config, rpcUrl: 'http://127.0.0.1:6801/jsonrpc' };
-
-function loadExtensionScripts(globals = {}) {
-  const context = vm.createContext({ URL, AbortController, AbortSignal, performance, setTimeout, clearTimeout, ...globals });
-  for (const filename of scripts) {
-    const source = fs.readFileSync(path.join(__dirname, '..', filename), 'utf8');
-    vm.runInContext(source, context, { filename });
-  }
-  return context;
-}
 
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
 test('retry reports the replacement even if removing the old result fails', async () => {
-  const { createAria2Tasks } = loadExtensionScripts();
   const calls = [];
   const tasks = createAria2Tasks(config, async (target, method, params) => {
     assert.equal(target, config);
@@ -50,7 +43,6 @@ test('retry reports the replacement even if removing the old result fails', asyn
 });
 
 test('clear collects waiting pages before stopping tasks and reports each failure', async () => {
-  const { createAria2Tasks } = loadExtensionScripts();
   const calls = [];
   const tasks = createAria2Tasks(config, async (_, method, params) => {
     calls.push(method);
@@ -80,7 +72,6 @@ test('clear collects waiting pages before stopping tasks and reports each failur
 });
 
 test('coalesced Chrome events roll back on the original connection', async () => {
-  const { createDownloadHandoff } = loadExtensionScripts();
   let current = config;
   const item = { state: 'in_progress', totalBytes: 3000000, fileSize: 3000000, url: 'https://example.test/file.bin' };
   const events = [];
@@ -139,8 +130,8 @@ test('handoff uses a verified Release redirect when a later range probe times ou
     finalUrl: original
   };
   const probeRequests = [];
-  const { createDownloadHandoff, inspectDownloadUrl } = loadExtensionScripts({
-    async fetch(url, { headers, credentials, method = 'GET' }) {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url, { headers, credentials, method = 'GET' }) => {
       probeRequests.push([url, headers?.Range, credentials, method]);
       if (url !== original || headers?.Range !== 'bytes=0-99' || method !== 'GET') {
         throw new Error('probe timed out');
@@ -156,8 +147,7 @@ test('handoff uses a verified Release redirect when a later range probe times ou
           ['Content-Disposition', 'attachment; filename="file.tgz"']
         ])
       };
-    }
-  });
+  };
   const handoff = createDownloadHandoff({
     readConfig: async () => config,
     downloads: {
@@ -181,12 +171,12 @@ test('handoff uses a verified Release redirect when a later range probe times ou
   });
 
   await handoff(1);
+  globalThis.fetch = originalFetch;
   assert.deepEqual(probeRequests[0], [original, 'bytes=0-99', 'include', 'GET']);
   assert.deepEqual(events, [['add', redirected, 'file.tgz', '1'], 'cancel', 'erase', 'completed']);
 });
 
 test('a timed-out GitHub asset probe keeps Chrome running until aria2 verifies the transfer', async () => {
-  const { createDownloadHandoff } = loadExtensionScripts();
   const release = 'https://github.com/example/project/releases/download/v1/file.tgz';
   const asset = 'https://release-assets.githubusercontent.com/file.tgz?sig=fixture';
   const item = { state: 'in_progress', fileSize: 3000000, totalBytes: 3000000, url: release, finalUrl: asset };
@@ -236,7 +226,6 @@ test('a timed-out GitHub asset probe keeps Chrome running until aria2 verifies t
 });
 
 test('an invalidated list refetches and ignores results from an old connection', async () => {
-  const { createDownloadList } = loadExtensionScripts();
   const reads = [];
   const rendered = [];
   const list = createDownloadList({
@@ -272,7 +261,6 @@ test('an invalidated list refetches and ignores results from an old connection',
 });
 
 test('badge reuses popup statistics and discards stale counts', async () => {
-  const { createBadgeUpdates } = loadExtensionScripts();
   const stats = [];
   const texts = [];
   const badge = createBadgeUpdates({
@@ -303,7 +291,6 @@ test('badge reuses popup statistics and discards stale counts', async () => {
 });
 
 test('percent-encoded Chinese filename is decoded', () => {
-  const { filenameFromDisposition } = loadExtensionScripts();
   const encoded = '%E4%B8%9C%E9%83%A8%E6%96%B0%E5%9F%8E.gfc2';
   assert.equal(filenameFromDisposition(`attachment; filename="${encoded}"`), '东部新城.gfc2');
   assert.equal(filenameFromDisposition(`attachment; filename*=UTF-8''${encoded}`), '东部新城.gfc2');
@@ -311,7 +298,6 @@ test('percent-encoded Chinese filename is decoded', () => {
 });
 
 test('authenticated downloads carry browser cookies to aria2 and verify there', async () => {
-  const { createDownloadHandoff, readCookieHeader, downloadOptions } = loadExtensionScripts();
   assert.equal(await readCookieHeader({ getAll: async () => [{ name: 'id', value: 'abc' }, { name: 'token', value: '1' }] }, 'https://nas.test/x'), 'id=abc; token=1');
   assert.equal(await readCookieHeader(undefined, 'https://nas.test/x'), undefined);
   assert.deepEqual(structuredClone(downloadOptions({ url: 'https://nas.test/file.rar' }, { filename: 'PC.rar', cookieHeader: 'id=abc' })), {
@@ -355,7 +341,6 @@ test('authenticated downloads carry browser cookies to aria2 and verify there', 
 });
 
 test('formatTask keeps the existing row display shape', () => {
-  const { formatTask } = loadExtensionScripts();
   assert.deepEqual(structuredClone(formatTask({
     status: 'active',
     files: [{ path: 'D:\\dl\\file.bin', uris: [{ uri: 'https://example.test/file.bin' }] }],
@@ -386,7 +371,6 @@ test('formatTask keeps the existing row display shape', () => {
 });
 
 test('pending count and total speed share one definition', () => {
-  const { pendingCount, pendingCountFromStats, totalSpeed, formatBytes } = loadExtensionScripts();
   const tasks = [
     { status: 'active', downloadSpeed: '100' },
     { status: 'waiting' },
@@ -403,7 +387,6 @@ test('pending count and total speed share one definition', () => {
 });
 
 test('connection poller coalesces refreshes and drops superseded results', async () => {
-  const { createConnectionPoller } = loadExtensionScripts();
   const reads = [];
   const results = [];
   const errors = [];
@@ -448,7 +431,6 @@ test('connection poller coalesces refreshes and drops superseded results', async
 });
 
 test('task command protocol is owned by one module', async () => {
-  const { createTaskCommandHandler, requestTaskCommand, taskCommandAction } = loadExtensionScripts();
   const calls = [];
   const tasks = {
     pause: async gid => { calls.push(['pause', gid]); return 'OK'; },
@@ -489,4 +471,17 @@ test('task command protocol is owned by one module', async () => {
   assert.deepEqual(sent, [{ action: 'taskCommand', command: 'retry', connection, gid: 'g9' }]);
   await assert.rejects(() => requestTaskCommand(async () => ({ success: false, error: 'boom' }), config, 'retry', { gid: 'g9' }), /boom/);
   await assert.rejects(() => requestTaskCommand(async () => undefined, config, 'retry', { gid: 'g9' }), /后台未返回操作结果/);
+});
+
+test('sparkline geometry maps history into the 96x24 box', () => {
+  const { points, line, area } = sparklineGeometry([0, 100, 50], 96, 24, 3);
+  assert.deepEqual(structuredClone(points), [{ x: 3, y: 21 }, { x: 48, y: 3 }, { x: 93, y: 12 }]);
+  assert.equal(line, 'M3.0 21.0 L48.0 3.0 L93.0 12.0');
+  assert.equal(area, 'M3.0 21.0 L48.0 3.0 L93.0 12.0 L93.0 24 L3.0 24 Z');
+
+  const idle = sparklineGeometry([0, 0], 96, 24, 3);
+  assert.deepEqual(structuredClone(idle.points), [{ x: 3, y: 21 }, { x: 93, y: 21 }]);
+  const single = sparklineGeometry([0], 96, 24, 3);
+  assert.equal(single.points.length, 1);
+  assert.equal(single.points[0].y, 21);
 });

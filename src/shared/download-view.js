@@ -1,4 +1,4 @@
-const downloadStatus = {
+export const downloadStatus = {
   active: { label: '下载中', progress: 'bg-blue-600', badge: 'bg-blue-100 text-blue-700 border-blue-200', highlight: '#e6f7ff' },
   waiting: { label: '等待中', progress: 'bg-gray-600', badge: 'bg-gray-100 text-gray-700 border-gray-200', highlight: '#f9f0ff' },
   paused: { label: '已暂停', progress: 'bg-amber-400', badge: 'bg-amber-100 text-amber-700 border-amber-200', highlight: '#fff7e6' },
@@ -8,7 +8,7 @@ const downloadStatus = {
 };
 
 // 将Aria2任务数据转换为前端显示格式
-function formatTask(task) {
+export function formatTask(task) {
   // 提取文件名
   let filename = '未知文件';
   let url = '';
@@ -72,7 +72,7 @@ function formatTask(task) {
 }
 
 // 格式化字节数为可读大小
-function formatBytes(bytes, decimals = 2) {
+export function formatBytes(bytes, decimals = 2) {
   if (!bytes || bytes === 0) return '0 B';
 
   const k = 1024;
@@ -85,14 +85,29 @@ function formatBytes(bytes, decimals = 2) {
 }
 
 // 未完成任务数：popup 列表与后台徽章共用同一份定义
-function pendingCount(tasks) {
+export function pendingCount(tasks) {
   return tasks.filter(({ status }) => ['active', 'waiting', 'paused'].includes(status)).length;
 }
 
-function pendingCountFromStats(stats) {
+export function pendingCountFromStats(stats) {
   return Number(stats.numActive) + Number(stats.numWaiting);
 }
 
-function totalSpeed(tasks) {
+export function totalSpeed(tasks) {
   return tasks.reduce((sum, task) => sum + (Number(task.downloadSpeed) || 0), 0);
+}
+
+// sparkline 几何：返回采样点、折线 path 与面积 path
+export function sparklineGeometry(history, width, height, pad = 3) {
+  const max = Math.max(...history, 1);
+  const stepX = history.length > 1 ? (width - pad * 2) / (history.length - 1) : 0;
+  const points = history.map((speed, index) => ({
+    x: pad + index * stepX,
+    y: height - pad - (speed / max) * (height - pad * 2)
+  }));
+  const line = points.map((point, index) => (index ? 'L' : 'M') + point.x.toFixed(1) + ' ' + point.y.toFixed(1)).join(' ');
+  const first = points[0];
+  const last = points[points.length - 1];
+  const area = line + ' L' + last.x.toFixed(1) + ' ' + height + ' L' + first.x.toFixed(1) + ' ' + height + ' Z';
+  return { points, line, area };
 }

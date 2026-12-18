@@ -1,4 +1,7 @@
-function createAria2Tasks(config, request = requestAria2) {
+import { requestAria2 } from './aria2.js';
+import { parseDownloadUrl } from './download-source.js';
+
+export function createAria2Tasks(config, request = requestAria2) {
   const rpc = (method, params, signal) => request(config, method, params, signal);
 
   async function add(uris, options, position) {

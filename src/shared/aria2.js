@@ -1,4 +1,4 @@
-const defaultAria2Config = Object.freeze({
+export const defaultAria2Config = Object.freeze({
   rpcUrl: 'http://localhost:6800/jsonrpc',
   secret: '',
   enabled: true,
@@ -7,11 +7,11 @@ const defaultAria2Config = Object.freeze({
 
 const aria2StorageKeys = ['rpcUrl', 'aria2rpcUrl', 'aria2secret', 'aria2enabled', 'aria2fileSize', 'secret', 'enabled', 'fileSize'];
 
-function affectsAria2Config(changes, area) {
+export function affectsAria2Config(changes, area) {
   return area === 'sync' && aria2StorageKeys.some(key => Object.hasOwn(changes, key));
 }
 
-async function readAria2Config() {
+export async function readAria2Config() {
   const stored = await chrome.storage.sync.get(aria2StorageKeys);
   return {
     rpcUrl: stored.rpcUrl ?? stored.aria2rpcUrl ?? defaultAria2Config.rpcUrl,
@@ -21,7 +21,7 @@ async function readAria2Config() {
   };
 }
 
-function writeAria2Config(config) {
+export function writeAria2Config(config) {
   return chrome.storage.sync.set({
     rpcUrl: config.rpcUrl,
     aria2secret: config.secret,
@@ -30,7 +30,7 @@ function writeAria2Config(config) {
   });
 }
 
-function parseAria2Url(value) {
+export function parseAria2Url(value) {
   let url;
   try {
     url = new URL(value);
@@ -43,17 +43,17 @@ function parseAria2Url(value) {
   return url;
 }
 
-function withAria2Token(config, params) {
+export function withAria2Token(config, params) {
   return config.secret ? [`token:${config.secret}`, ...params] : params;
 }
 
-function sameAria2Connection(first, second) {
+export function sameAria2Connection(first, second) {
   return Boolean(first && second && first.rpcUrl === second.rpcUrl && first.secret === second.secret);
 }
 
 let nextAria2RequestId = 0;
 
-async function requestAria2(config, method, params = [], signal) {
+export async function requestAria2(config, method, params = [], signal) {
   const url = parseAria2Url(config.rpcUrl);
   const id = String(++nextAria2RequestId);
   const timeout = AbortSignal.timeout(10000);

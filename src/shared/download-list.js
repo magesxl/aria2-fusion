@@ -1,4 +1,7 @@
-async function readDownloadTasks(config, signal) {
+import { requestAria2, withAria2Token } from './aria2.js';
+import { createConnectionPoller } from './connection-poller.js';
+
+export async function readDownloadTasks(config, signal) {
   const keys = ['gid', 'status', 'files', 'totalLength', 'completedLength', 'downloadSpeed', 'errorCode', 'errorMessage'];
   const methods = [
     { methodName: 'aria2.tellActive', params: withAria2Token(config, [keys]) },
@@ -13,7 +16,7 @@ async function readDownloadTasks(config, signal) {
   return results.flatMap(([tasks]) => tasks);
 }
 
-function createDownloadList({ render, read = readDownloadTasks, interval = 1000, idleInterval = 4000, maxInterval = 30000 }) {
+export function createDownloadList({ render, read = readDownloadTasks, interval = 1000, idleInterval = 4000, maxInterval = 30000 }) {
   let visible = true;
   let timer;
   let tasks;

@@ -83,8 +83,14 @@ aria2-fusion/
 - 后台处理任务操作，并核对弹窗发来的连接是否仍然有效。清空和重试分别报告每一步的结果，便于区分任务变更与记录清理失败。
 - 徽章复用弹窗查询的全局统计。后台通过 WebSocket 和 Chrome 闹钟补刷，弹窗关闭后也能清除已完成任务留下的计数。
 
-可用 Node.js 22 或更新版本运行回归测试。
+## 开发与构建
+
+前端使用 Vue 3 + Bun 构建，源码在 `src/`（`src/popup/` 为弹窗，`src/background.js` 为 Service Worker，`src/shared/` 为共享模块）。
 
 ```sh
-node --test
+bun install        # 安装依赖
+bun run build      # 构建到 dist/，在 Chrome 中加载 dist 目录
+bun test           # 运行回归测试
 ```
+
+打包、加载到 Chrome、发布 zip 的详细步骤见 [docs/BUILD.md](docs/BUILD.md)。

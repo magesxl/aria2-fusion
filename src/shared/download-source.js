@@ -1,4 +1,4 @@
-function parseDownloadUrl(value) {
+export function parseDownloadUrl(value) {
   try {
     const url = new URL(value);
     if (['http:', 'https:', 'ftp:', 'sftp:', 'magnet:'].includes(url.protocol)) return url;
@@ -8,7 +8,7 @@ function parseDownloadUrl(value) {
   throw new Error('请输入有效的 HTTP、HTTPS、FTP、SFTP 或磁力链接');
 }
 
-function isHttpUrl(value) {
+export function isHttpUrl(value) {
   return /^https?:\/\//i.test(value || '');
 }
 
@@ -21,15 +21,15 @@ function percentDecode(value) {
   }
 }
 
-function filenameFromPath(path) {
+export function filenameFromPath(path) {
   return percentDecode(path?.split(/[\\/]/).pop());
 }
 
-function safeFilename(value) {
+export function safeFilename(value) {
   return value?.replace(/[\u0000-\u001f\u007f<>:"/\\|?*]/g, '_').trim().replace(/[. ]+$/, '');
 }
 
-function filenameFromDisposition(disposition) {
+export function filenameFromDisposition(disposition) {
   if (!disposition) return undefined;
   const extended = disposition.match(/(?:^|;)\s*filename\*\s*=\s*UTF-8'[^']*'([^;]+)/i);
   if (extended) {
@@ -44,7 +44,7 @@ function filenameFromDisposition(disposition) {
   return safeFilename(percentDecode(plain?.[1]?.replace(/\\(.)/g, '$1') ?? plain?.[2]));
 }
 
-async function readCookieHeader(cookies, url) {
+export async function readCookieHeader(cookies, url) {
   try {
     const list = await cookies.getAll({ url });
     return list.length ? list.map(({ name, value }) => name + '=' + value).join('; ') : undefined;
@@ -53,7 +53,7 @@ async function readCookieHeader(cookies, url) {
   }
 }
 
-async function inspectDownloadUrl(url) {
+export async function inspectDownloadUrl(url) {
   const source = { url, filename: undefined, length: 0, anonymousGetVerified: false, supportsRanges: false, probeUnavailable: false };
   if (!isHttpUrl(url)) return source;
 
@@ -108,7 +108,7 @@ async function inspectDownloadUrl(url) {
   return source;
 }
 
-function downloadOptions(source, { filename, referrer, connectionLimit, cookieHeader } = {}) {
+export function downloadOptions(source, { filename, referrer, connectionLimit, cookieHeader } = {}) {
   const options = {};
   if (source.url.startsWith('magnet:')) return options;
   const output = safeFilename(filename);

@@ -1,4 +1,9 @@
-importScripts('aria2.js', 'download-view.js', 'connection-poller.js', 'download-source.js', 'aria2-tasks.js', 'download-handoff.js', 'badge-updates.js', 'task-commands.js');
+import { affectsAria2Config, parseAria2Url, readAria2Config, sameAria2Connection } from './shared/aria2.js';
+import { downloadOptions, inspectDownloadUrl, parseDownloadUrl, readCookieHeader } from './shared/download-source.js';
+import { createAria2Tasks } from './shared/aria2-tasks.js';
+import { createDownloadHandoff } from './shared/download-handoff.js';
+import { createBadgeUpdates } from './shared/badge-updates.js';
+import { createTaskCommandHandler, taskCommandAction } from './shared/task-commands.js';
 
 const badgeRefreshAlarm = 'refresh-download-badge';
 const badge = createBadgeUpdates({

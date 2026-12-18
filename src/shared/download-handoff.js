@@ -1,4 +1,7 @@
-function createDownloadHandoff({ readConfig, downloads, inspect, tasksFor, report, cookies }) {
+import { sameAria2Connection } from './aria2.js';
+import { downloadOptions, filenameFromPath, isHttpUrl, readCookieHeader } from './download-source.js';
+
+export function createDownloadHandoff({ readConfig, downloads, inspect, tasksFor, report, cookies }) {
   const pending = new Set();
   const changed = new Set();
 

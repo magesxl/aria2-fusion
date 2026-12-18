@@ -1,4 +1,8 @@
-function createBadgeUpdates({ request = requestAria2, connect, setText }) {
+import { parseAria2Url, requestAria2, sameAria2Connection } from './aria2.js';
+import { pendingCountFromStats } from './download-view.js';
+import { createConnectionPoller } from './connection-poller.js';
+
+export function createBadgeUpdates({ request = requestAria2, connect, setText }) {
   let connection;
   let socket;
   let retryTimer;

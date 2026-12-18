@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Aria2 Fusion</title>
+  <link href="./tailwind.min.css" rel="stylesheet">
+</head>
+
+<body class="bg-white text-gray-800 h-[600px] w-[400px] overflow-hidden">
+  <div id="app" class="h-full"></div>
+  <style>
+    .hide-scrollbar::-webkit-scrollbar {
+      display: none;
+    }
+
+    .hide-scrollbar {
+      -ms-overflow-style: none;
+      scrollbar-width: none;
+    }
+  </style>
+  <script type="module" src="./main.js"></script>
+</body>
+
+</html>
