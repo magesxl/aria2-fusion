@@ -73,7 +73,7 @@ aria2-fusion/
    max-connection-per-server：控制每个服务器的最大连接数。
    split：控制文件分块下载的最大数量。
    如果服务器不支持分片下载，必须将这两个参数设置为 1，否则会导致下载文件有问题 。 
--  自动接管使用匿名请求确认下载链接。依赖浏览器登录状态的任务由浏览器继续下载。手动发送这类链接时，可在 aria2 端通过 `--load-cookies` 提供 Cookie。
+-  自动接管探测带浏览器会话 Cookie；交给 aria2 时把该站点的 Cookie 放进 `header`。探测不可用或被登录页挡住时，按 Chrome 已知大小先交给 aria2 验证，失败则回滚并保留 Chrome 下载。
 -  GitHub Release 的附件探测发生网络错误时，扩展会让 aria2 先尝试已签名的附件地址。确认总大小一致并收到数据后再取消 Chrome 下载。
 
 

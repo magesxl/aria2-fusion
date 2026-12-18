@@ -15,6 +15,7 @@
   },
   "permissions": [
     "downloads",
+    "cookies",
     "storage",
     "tabs",
     "contextMenus",

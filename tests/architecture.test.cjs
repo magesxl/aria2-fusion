@@ -181,7 +181,7 @@ test('handoff uses a verified Release redirect when a later range probe times ou
   });
 
   await handoff(1);
-  assert.deepEqual(probeRequests[0], [original, 'bytes=0-99', 'omit', 'GET']);
+  assert.deepEqual(probeRequests[0], [original, 'bytes=0-99', 'include', 'GET']);
   assert.deepEqual(events, [['add', redirected, 'file.tgz', '1'], 'cancel', 'erase', 'completed']);
 });
 
@@ -308,4 +308,48 @@ test('percent-encoded Chinese filename is decoded', () => {
   assert.equal(filenameFromDisposition(`attachment; filename="${encoded}"`), '东部新城.gfc2');
   assert.equal(filenameFromDisposition(`attachment; filename*=UTF-8''${encoded}`), '东部新城.gfc2');
   assert.equal(filenameFromDisposition('attachment; filename="100%.txt"'), '100%.txt');
+});
+
+test('authenticated downloads carry browser cookies to aria2 and verify there', async () => {
+  const { createDownloadHandoff, readCookieHeader, downloadOptions } = loadExtensionScripts();
+  assert.equal(await readCookieHeader({ getAll: async () => [{ name: 'id', value: 'abc' }, { name: 'token', value: '1' }] }, 'https://nas.test/x'), 'id=abc; token=1');
+  assert.equal(await readCookieHeader(undefined, 'https://nas.test/x'), undefined);
+  assert.deepEqual(structuredClone(downloadOptions({ url: 'https://nas.test/file.rar' }, { filename: 'PC.rar', cookieHeader: 'id=abc' })), {
+    out: 'PC.rar',
+    header: ['Cookie: id=abc'],
+    'max-connection-per-server': '1',
+    split: '1'
+  });
+
+  const item = { state: 'in_progress', totalBytes: 3000000, fileSize: 3000000, filename: 'PC.rar', url: 'https://nas.test/fbdownload/PC.rar' };
+  const events = [];
+  const handoff = createDownloadHandoff({
+    readConfig: async () => config,
+    downloads: {
+      search: async () => [item],
+      async cancel() {
+        events.push('cancel');
+        item.state = 'interrupted';
+        item.error = 'USER_CANCELED';
+      },
+      async erase() {}
+    },
+    inspect: async url => ({ url, anonymousGetVerified: false, probeUnavailable: false }),
+    cookies: { getAll: async () => [{ name: 'id', value: 'abc' }] },
+    tasksFor: () => ({
+      async add(uris, options) {
+        events.push(['add', ...uris, options.out, options.header]);
+        return '1234567890abcdef';
+      },
+      async verifyTransfer(gid, expectedSize) {
+        events.push(['verify', gid, expectedSize]);
+      },
+      async remove() {
+        events.push('remove');
+      }
+    }),
+    report: outcome => events.push(outcome)
+  });
+  await handoff(1);
+  assert.deepEqual(structuredClone(events), [['add', item.url, 'PC.rar', ['Cookie: id=abc']], ['verify', '1234567890abcdef', 3000000], 'cancel', 'completed']);
 });

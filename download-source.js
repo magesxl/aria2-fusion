@@ -44,6 +44,15 @@ function filenameFromDisposition(disposition) {
   return safeFilename(percentDecode(plain?.[1]?.replace(/\\(.)/g, '$1') ?? plain?.[2]));
 }
 
+async function readCookieHeader(cookies, url) {
+  try {
+    const list = await cookies.getAll({ url });
+    return list.length ? list.map(({ name, value }) => name + '=' + value).join('; ') : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 async function inspectDownloadUrl(url) {
   const source = { url, filename: undefined, length: 0, anonymousGetVerified: false, supportsRanges: false, probeUnavailable: false };
   if (!isHttpUrl(url)) return source;
@@ -52,7 +61,7 @@ async function inspectDownloadUrl(url) {
     // 用短 Range GET 跟随下载重定向，并从 Content-Range 读取文件总大小。
     const first = await fetch(url, {
       headers: { Range: 'bytes=0-99' },
-      credentials: 'omit',
+      credentials: 'include',
       signal: AbortSignal.timeout(12000)
     });
     void first.body?.cancel().catch(() => {});
@@ -61,11 +70,6 @@ async function inspectDownloadUrl(url) {
     const finalUrl = first.url || url;
     if (!isHttpUrl(finalUrl)) return source;
     source.url = finalUrl;
-    source.filename = filenameFromDisposition(first.headers.get('Content-Disposition'));
-    if (!source.filename) {
-      const parsed = new URL(finalUrl);
-      source.filename = filenameFromDisposition(parsed.searchParams.get('response-content-disposition'));
-    }
     const contentRange = first.headers.get('Content-Range')?.toLowerCase();
     const initialRange = contentRange?.match(/^bytes 0-(\d+)\/(\d+)$/);
     const length = Number(first.status === 206 ? initialRange?.[2] : first.headers.get('Content-Length'));
@@ -74,6 +78,11 @@ async function inspectDownloadUrl(url) {
     if (!matchingRange && first.status !== 200) return source;
     source.length = length;
     source.anonymousGetVerified = true;
+    source.filename = filenameFromDisposition(first.headers.get('Content-Disposition'));
+    if (!source.filename) {
+      const parsed = new URL(finalUrl);
+      source.filename = filenameFromDisposition(parsed.searchParams.get('response-content-disposition'));
+    }
     if (!matchingRange) return source;
 
     const offsets = new Set([Math.floor(length / 2), Math.max(0, length - 100)]);
@@ -83,7 +92,7 @@ async function inspectDownloadUrl(url) {
       const end = Math.min(start + 99, length - 1);
       const range = await fetch(finalUrl, {
         headers: { Range: 'bytes=' + start + '-' + end },
-        credentials: 'omit',
+        credentials: 'include',
         redirect: 'error',
         signal
       });
@@ -99,13 +108,16 @@ async function inspectDownloadUrl(url) {
   return source;
 }
 
-function downloadOptions(source, { filename, referrer, connectionLimit } = {}) {
+function downloadOptions(source, { filename, referrer, connectionLimit, cookieHeader } = {}) {
   const options = {};
   if (source.url.startsWith('magnet:')) return options;
   const output = safeFilename(filename);
   if (output) options.out = output;
   if (connectionLimit) options['max-connection-per-server'] = String(connectionLimit);
   if (!isHttpUrl(source.url)) return options;
+
+  // 登录态站点需要 Cookie，aria2 不会读浏览器会话，显式用 header 传过去。
+  if (cookieHeader) options.header = ['Cookie: ' + cookieHeader];
 
   if (isHttpUrl(referrer)) {
     const referrerUrl = new URL(referrer);

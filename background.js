@@ -22,6 +22,7 @@ const handOffBrowserDownload = createDownloadHandoff({
   downloads: chrome.downloads,
   inspect: inspectDownloadUrl,
   tasksFor: createAria2Tasks,
+  cookies: chrome.cookies,
   report(outcome) {
     switch (outcome) {
       case 'completed':
@@ -128,6 +129,7 @@ async function submitDownload(tasks, url, input = {}, referrer) {
   const options = downloadOptions(source, {
     filename: source.filename,
     referrer,
+    cookieHeader: await readCookieHeader(chrome.cookies, source.url),
     connectionLimit: Number.isInteger(connectionLimit) && connectionLimit >= 1 && connectionLimit <= 16
       ? connectionLimit : undefined
   });

@@ -1,4 +1,4 @@
-function createDownloadHandoff({ readConfig, downloads, inspect, tasksFor, report }) {
+function createDownloadHandoff({ readConfig, downloads, inspect, tasksFor, report, cookies }) {
   const pending = new Set();
   const changed = new Set();
 
@@ -11,14 +11,6 @@ function createDownloadHandoff({ readConfig, downloads, inspect, tasksFor, repor
     const size = download?.fileSize >= 0 ? download.fileSize : download?.totalBytes;
     return config.enabled && download?.state === 'in_progress' && !download.paused &&
       size > config.fileSize * 1024 * 1024 && isHttpUrl(url);
-  }
-
-  function isGitHubReleaseAsset(download, url) {
-    if (!isHttpUrl(download.url)) return false;
-    const original = new URL(download.url);
-    return original.origin === 'https://github.com' &&
-      new URL(url).origin === 'https://release-assets.githubusercontent.com' &&
-      /^\/[^/]+\/[^/]+\/releases\/download\/[^/]+\/[^/]+$/.test(original.pathname);
   }
 
   async function isStillEligible(id, original, url, source) {
@@ -58,18 +50,20 @@ function createDownloadHandoff({ readConfig, downloads, inspect, tasksFor, repor
       if (!isEligible(download, config, url)) return;
 
       let source = await inspect(url);
-      const verifyInAria2 = source.probeUnavailable && download.totalBytes > 0 && isGitHubReleaseAsset(download, url);
+      // 探测不可用或匿名探测被登录页挡住时，沿用已知总大小交给 aria2 验证，失败就回滚。
+      const verifyInAria2 = !source.anonymousGetVerified && download.totalBytes > 0 && isHttpUrl(url);
       if (verifyInAria2) {
-        source = { ...source, url, length: download.totalBytes };
+        source = { ...source, url, length: download.totalBytes, filename: undefined };
       }
-      if ((!source.anonymousGetVerified && !verifyInAria2) ||
-          (download.totalBytes > 0 && source.length !== download.totalBytes)) return;
+      if (!source.anonymousGetVerified && !verifyInAria2) return;
+      if (!verifyInAria2 && download.totalBytes > 0 && source.length !== download.totalBytes) return;
       if (!await isStillEligible(id, config, url, source)) return;
 
       tasks = tasksFor(config);
       const options = downloadOptions(source, {
         filename: filenameFromPath(download.filename) || source.filename,
-        referrer: download.referrer
+        referrer: download.referrer,
+        cookieHeader: await readCookieHeader(cookies, source.url)
       });
       gid = await tasks.add([source.url], options);
       if (verifyInAria2) await tasks.verifyTransfer(gid, source.length);
