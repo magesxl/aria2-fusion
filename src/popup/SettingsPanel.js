@@ -1,5 +1,6 @@
 import { computed, ref } from 'vue';
 import { defaultAria2Config, parseAria2Url, requestAria2, writeAria2Config } from '../shared/aria2.js';
+import { parseExtensionList, parseSiteList } from '../shared/download-rules.js';
 
 export default {
   props: { config: { type: Object, required: true } },
@@ -9,6 +10,9 @@ export default {
     const secret = ref(props.config.secret);
     const enabled = ref(props.config.enabled);
     const fileSize = ref(props.config.fileSize);
+    const extensions = ref((props.config.extensions || []).join(', '));
+    const onlySites = ref((props.config.onlySites || []).join('\n'));
+    const skipSites = ref((props.config.skipSites || []).join('\n'));
     const status = ref({ text: '', type: '' });
     const testing = ref(false);
     const saving = ref(false);
@@ -24,7 +28,10 @@ export default {
         rpcUrl: parseAria2Url(rpcUrl.value.trim()).href,
         secret: secret.value,
         enabled: enabled.value,
-        fileSize: Number(fileSize.value)
+        fileSize: Number(fileSize.value),
+        extensions: parseExtensionList(extensions.value),
+        onlySites: parseSiteList(onlySites.value),
+        skipSites: parseSiteList(skipSites.value)
       };
     }
 
@@ -37,6 +44,9 @@ export default {
       secret.value = defaultAria2Config.secret;
       enabled.value = defaultAria2Config.enabled;
       fileSize.value = defaultAria2Config.fileSize;
+      extensions.value = defaultAria2Config.extensions.join(', ');
+      onlySites.value = '';
+      skipSites.value = '';
       setStatus('');
     }
 
@@ -72,7 +82,7 @@ export default {
     }
 
     return {
-      rpcUrl, secret, enabled, fileSize, status, statusClass, testing, saving,
+      rpcUrl, secret, enabled, fileSize, extensions, onlySites, skipSites, status, statusClass, testing, saving,
       resetSettings, testConnection, saveSettings,
       close: () => emit('close')
     };
@@ -141,6 +151,33 @@ export default {
               <input type="number" id="aria2fileSize" v-model="fileSize" placeholder="10"
                 class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-500 focus:border-primary-500 transition-colors text-sm">
               <p class="mt-1 text-xs text-gray-500">大于此大小的文件将自动发送到 Aria2 下载，小于此大小的文件将使用浏览器默认下载。</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="mb-6 bg-white rounded-xl border border-gray-200 shadow-sm p-4">
+          <h3 class="text-base font-medium text-gray-800 mb-3 pb-2 border-b border-gray-100">接管规则</h3>
+
+          <div class="space-y-4">
+            <div class="space-y-1.5">
+              <label for="aria2extensions" class="block text-sm font-medium text-gray-700">接管扩展名</label>
+              <input type="text" id="aria2extensions" v-model="extensions" placeholder="zip, exe, mp4"
+                class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-500 focus:border-primary-500 transition-colors text-sm">
+              <p class="mt-1 text-xs text-gray-500">逗号分隔；留空表示不按扩展名判定。</p>
+            </div>
+
+            <div class="space-y-1.5">
+              <label for="aria2onlySites" class="block text-sm font-medium text-gray-700">仅接管站点</label>
+              <textarea id="aria2onlySites" v-model="onlySites" rows="2" placeholder="example.com"
+                class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-500 focus:border-primary-500 transition-colors text-sm"></textarea>
+              <p class="mt-1 text-xs text-gray-500">每行一个域名，子域名一并匹配；留空表示不限制。</p>
+            </div>
+
+            <div class="space-y-1.5">
+              <label for="aria2skipSites" class="block text-sm font-medium text-gray-700">跳过站点</label>
+              <textarea id="aria2skipSites" v-model="skipSites" rows="2" placeholder="intranet.local"
+                class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-500 focus:border-primary-500 transition-colors text-sm"></textarea>
+              <p class="mt-1 text-xs text-gray-500">每行一个域名，这些站点不自动接管。</p>
             </div>
           </div>
         </div>

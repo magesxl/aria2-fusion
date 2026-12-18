@@ -1,11 +1,19 @@
+import { defaultDownloadExtensions, parseExtensionList, parseSiteList } from './download-rules.js';
+
 export const defaultAria2Config = Object.freeze({
   rpcUrl: 'http://localhost:6800/jsonrpc',
   secret: '',
   enabled: true,
-  fileSize: 10
+  fileSize: 10,
+  extensions: defaultDownloadExtensions,
+  onlySites: [],
+  skipSites: []
 });
 
-const aria2StorageKeys = ['rpcUrl', 'aria2rpcUrl', 'aria2secret', 'aria2enabled', 'aria2fileSize', 'secret', 'enabled', 'fileSize'];
+const aria2StorageKeys = [
+  'rpcUrl', 'aria2rpcUrl', 'aria2secret', 'aria2enabled', 'aria2fileSize', 'secret', 'enabled', 'fileSize',
+  'aria2extensions', 'aria2onlySites', 'aria2skipSites'
+];
 
 export function affectsAria2Config(changes, area) {
   return area === 'sync' && aria2StorageKeys.some(key => Object.hasOwn(changes, key));
@@ -17,7 +25,12 @@ export async function readAria2Config() {
     rpcUrl: stored.rpcUrl ?? stored.aria2rpcUrl ?? defaultAria2Config.rpcUrl,
     secret: stored.aria2secret ?? stored.secret ?? defaultAria2Config.secret,
     enabled: stored.aria2enabled ?? stored.enabled ?? defaultAria2Config.enabled,
-    fileSize: stored.aria2fileSize ?? stored.fileSize ?? defaultAria2Config.fileSize
+    fileSize: stored.aria2fileSize ?? stored.fileSize ?? defaultAria2Config.fileSize,
+    extensions: stored.aria2extensions === undefined
+      ? [...defaultDownloadExtensions]
+      : parseExtensionList(stored.aria2extensions),
+    onlySites: parseSiteList(stored.aria2onlySites),
+    skipSites: parseSiteList(stored.aria2skipSites)
   };
 }
 
@@ -26,7 +39,12 @@ export function writeAria2Config(config) {
     rpcUrl: config.rpcUrl,
     aria2secret: config.secret,
     aria2enabled: config.enabled,
-    aria2fileSize: config.fileSize
+    aria2fileSize: config.fileSize,
+    aria2extensions: config.extensions === undefined
+      ? [...defaultDownloadExtensions]
+      : parseExtensionList(config.extensions),
+    aria2onlySites: parseSiteList(config.onlySites),
+    aria2skipSites: parseSiteList(config.skipSites)
   });
 }
 

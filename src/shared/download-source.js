@@ -90,22 +90,7 @@ export async function inspectDownloadUrl(url) {
     }
     if (!matchingRange) return source;
 
-    const offsets = new Set([Math.floor(length / 2), Math.max(0, length - 100)]);
-    offsets.delete(0);
-    const signal = AbortSignal.timeout(2000);
-    const ranges = await Promise.all([...offsets].map(async start => {
-      const end = Math.min(start + 99, length - 1);
-      const range = await fetch(finalUrl, {
-        headers: { Range: 'bytes=' + start + '-' + end },
-        credentials: 'include',
-        redirect: 'error',
-        signal
-      });
-      void range.body?.cancel().catch(() => {});
-      const expected = 'bytes ' + start + '-' + end + '/' + length;
-      return range.status === 206 && range.headers.get('Content-Range')?.toLowerCase() === expected;
-    }));
-    source.supportsRanges = ranges.every(Boolean);
+    source.supportsRanges = await verifyRangeSupport(finalUrl, length);
   } catch {
     if (!source.anonymousGetVerified) source.probeUnavailable = true;
     // 保留首段探测的结果，后续分片验证失败时使用单连接。
@@ -113,7 +98,27 @@ export async function inspectDownloadUrl(url) {
   return source;
 }
 
-export function downloadOptions(source, { filename, referrer, connectionLimit, cookieHeader } = {}) {
+// 分片抽检：部分站点宣称支持 Range 实际不可靠，验证失败就退回单连接。
+export async function verifyRangeSupport(url, length) {
+  const offsets = new Set([Math.floor(length / 2), Math.max(0, length - 100)]);
+  offsets.delete(0);
+  const signal = AbortSignal.timeout(2000);
+  const ranges = await Promise.all([...offsets].map(async start => {
+    const end = Math.min(start + 99, length - 1);
+    const range = await fetch(url, {
+      headers: { Range: 'bytes=' + start + '-' + end },
+      credentials: 'include',
+      redirect: 'error',
+      signal
+    });
+    void range.body?.cancel().catch(() => {});
+    const expected = 'bytes ' + start + '-' + end + '/' + length;
+    return range.status === 206 && range.headers.get('Content-Range')?.toLowerCase() === expected;
+  }));
+  return ranges.every(Boolean);
+}
+
+export function downloadOptions(source, { filename, referrer, connectionLimit, cookieHeader, userAgent } = {}) {
   const options = {};
   if (source.url.startsWith('magnet:')) return options;
   const output = safeFilename(filename);
@@ -123,6 +128,7 @@ export function downloadOptions(source, { filename, referrer, connectionLimit, c
 
   // 登录态站点需要 Cookie，aria2 不会读浏览器会话，显式用 header 传过去。
   if (cookieHeader) options.header = ['Cookie: ' + cookieHeader];
+  if (userAgent) options['user-agent'] = userAgent;
 
   if (isHttpUrl(referrer)) {
     const referrerUrl = new URL(referrer);

@@ -1,4 +1,4 @@
-import { downloadOptions, inspectDownloadUrl, parseConnectionLimit, parseDownloadUrl, readCookieHeader } from './download-source.js';
+import { downloadOptions, inspectDownloadUrl, parseConnectionLimit, parseDownloadUrl, readCookieHeader, verifyRangeSupport } from './download-source.js';
 
 // 下载入口共用的流程：探测链接 → 读取 Cookie → 生成 aria2 参数 → 提交任务。
 export function createDownloadSubmission({ cookies, inspect = inspectDownloadUrl }) {
@@ -6,12 +6,13 @@ export function createDownloadSubmission({ cookies, inspect = inspectDownloadUrl
     return priority === '2' ? 0 : priority === '1' ? 1 : undefined;
   }
 
-  async function add(tasks, source, { filename, referrer, connectionLimit, priority } = {}) {
+  async function add(tasks, source, { filename, referrer, connectionLimit, priority, userAgent } = {}) {
     const options = downloadOptions(source, {
       filename: filename || source.filename,
       referrer,
       cookieHeader: await readCookieHeader(cookies, source.url),
-      connectionLimit: parseConnectionLimit(connectionLimit)
+      connectionLimit: parseConnectionLimit(connectionLimit),
+      userAgent
     });
     return tasks.add([source.url], options, position(priority));
   }
@@ -31,5 +32,5 @@ export function createDownloadSubmission({ cookies, inspect = inspectDownloadUrl
     return inspect(parseDownloadUrl(url).href);
   }
 
-  return { inspect: inspectUrl, submit, add };
+  return { inspect: inspectUrl, submit, add, verifyRanges: verifyRangeSupport };
 }

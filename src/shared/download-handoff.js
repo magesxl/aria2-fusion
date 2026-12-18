@@ -1,7 +1,8 @@
 import { sameAria2Connection } from './aria2.js';
 import { filenameFromPath, isHttpUrl } from './download-source.js';
+import { siteAllows } from './download-rules.js';
 
-export function createDownloadHandoff({ readConfig, downloads, submission, tasksFor, report }) {
+export function createDownloadHandoff({ readConfig, downloads, submission, tasksFor, report, lookupContext = () => undefined }) {
   const pending = new Set();
   const changed = new Set();
 
@@ -10,18 +11,51 @@ export function createDownloadHandoff({ readConfig, downloads, submission, tasks
     return download;
   }
 
-  function isEligible(download, config, url) {
-    const size = download?.fileSize >= 0 ? download.fileSize : download?.totalBytes;
-    return config.enabled && download?.state === 'in_progress' && !download.paused &&
-      size > config.fileSize * 1024 * 1024 && isHttpUrl(url);
+  function downloadSize(download, context) {
+    const known = download?.fileSize >= 0 ? download.fileSize : download?.totalBytes;
+    return known > 0 ? known : context?.length || 0;
   }
 
-  async function isStillEligible(id, original, url, source) {
+  function isEligible(download, config, url, context) {
+    return config.enabled && download?.state === 'in_progress' && !download.paused &&
+      downloadSize(download, context) > config.fileSize * 1024 * 1024 && isHttpUrl(url) &&
+      siteAllows(url, config);
+  }
+
+  function findContext(url, download) {
+    return lookupContext(url) ||
+      (download?.url && download.url !== url ? lookupContext(download.url) : undefined);
+  }
+
+  // 请求阶段已拿到响应头时直接复用大小、文件名和 UA，省掉整轮探测。
+  async function contextSource(context, url) {
+    const target = context?.url || url;
+    if (!context || !(context.length > 0) || !isHttpUrl(target)) return undefined;
+    let supportsRanges = false;
+    if (context.acceptRanges && submission.verifyRanges) {
+      try {
+        supportsRanges = await submission.verifyRanges(target, context.length);
+      } catch {
+        supportsRanges = false;
+      }
+    }
+    return {
+      url: target,
+      filename: context.filename,
+      length: context.length,
+      supportsRanges,
+      anonymousGetVerified: true,
+      probeUnavailable: false
+    };
+  }
+
+  async function isStillEligible(id, original, url, source, context) {
     const current = await readConfig();
     const download = await snapshot(id);
     const currentUrl = download?.finalUrl || download?.url;
     return sameAria2Connection(original, current) &&
-      isEligible(download, current, currentUrl) && (currentUrl === url || currentUrl === source.url) &&
+      isEligible(download, current, currentUrl, context) &&
+      (currentUrl === url || currentUrl === source.url) &&
       (!(download.totalBytes > 0) || download.totalBytes === source.length);
   }
 
@@ -44,15 +78,18 @@ export function createDownloadHandoff({ readConfig, downloads, submission, tasks
     let tasks;
     let gid;
     let canceledBrowserDownload = false;
+    let context;
 
     try {
       const config = await readConfig();
       if (!config.enabled) return;
       const download = await snapshot(id);
       const url = download?.finalUrl || download?.url;
-      if (!isEligible(download, config, url)) return;
+      context = findContext(url, download);
+      if (!isEligible(download, config, url, context)) return;
 
-      let source = await submission.inspect(url);
+      let source = await contextSource(context, url);
+      if (!source) source = await submission.inspect(url);
       // 探测不可用或匿名探测被登录页挡住时，沿用已知总大小交给 aria2 验证，失败就回滚。
       const verifyInAria2 = !source.anonymousGetVerified && download.totalBytes > 0 && isHttpUrl(url);
       if (verifyInAria2) {
@@ -60,15 +97,16 @@ export function createDownloadHandoff({ readConfig, downloads, submission, tasks
       }
       if (!source.anonymousGetVerified && !verifyInAria2) return;
       if (!verifyInAria2 && download.totalBytes > 0 && source.length !== download.totalBytes) return;
-      if (!await isStillEligible(id, config, url, source)) return;
+      if (!await isStillEligible(id, config, url, source, context)) return;
 
       tasks = tasksFor(config);
       gid = await submission.add(tasks, source, {
         filename: filenameFromPath(download.filename),
-        referrer: download.referrer
+        referrer: context?.referer || download.referrer,
+        userAgent: context?.userAgent
       });
       if (verifyInAria2) await tasks.verifyTransfer(gid, source.length);
-      if (!await isStillEligible(id, config, url, source)) {
+      if (!await isStillEligible(id, config, url, source, context)) {
         if (await discard(tasks, gid)) gid = undefined;
         return;
       }

@@ -1,10 +1,33 @@
-import { affectsAria2Config, readAria2Config } from './shared/aria2.js';
+import { affectsAria2Config, defaultAria2Config, readAria2Config } from './shared/aria2.js';
 import { createAria2Tasks } from './shared/aria2-tasks.js';
 import { createDownloadSubmission } from './shared/download-submission.js';
 import { createLocalFolderOpener } from './shared/local-folder.js';
 import { createDownloadHandoff } from './shared/download-handoff.js';
 import { createBadgeUpdates } from './shared/badge-updates.js';
 import { createTaskCommandHandler, taskCommandAction } from './shared/task-commands.js';
+import { createRequestContexts } from './shared/request-context.js';
+
+// webRequest 监听器只能同步判定，规则配置用内存缓存在存储变更时刷新。
+let runtimeConfig = defaultAria2Config;
+async function syncRuntimeConfig() {
+  try {
+    runtimeConfig = await readAria2Config();
+  } catch {
+    // 保留上一次有效的规则，下次存储变更再重试。
+  }
+}
+
+const requestContexts = createRequestContexts({ getConfig: () => runtimeConfig });
+chrome.webRequest.onBeforeSendHeaders.addListener(
+  details => requestContexts.rememberRequest(details),
+  { urls: ['http://*/*', 'https://*/*'] },
+  ['requestHeaders', 'extraHeaders']
+);
+chrome.webRequest.onHeadersReceived.addListener(
+  details => requestContexts.rememberResponse(details),
+  { urls: ['http://*/*', 'https://*/*'] },
+  ['responseHeaders', 'extraHeaders']
+);
 
 const badgeRefreshAlarm = 'refresh-download-badge';
 const badge = createBadgeUpdates({
@@ -20,6 +43,7 @@ const handOffBrowserDownload = createDownloadHandoff({
   downloads: chrome.downloads,
   submission,
   tasksFor: createAria2Tasks,
+  lookupContext: url => requestContexts.lookup(url),
   report(outcome) {
     switch (outcome) {
       case 'completed':
@@ -64,6 +88,7 @@ chrome.runtime.onInstalled.addListener(() => {
     }
   });
   void configureBadge();
+  void syncRuntimeConfig();
 });
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
@@ -113,14 +138,20 @@ function showNotification(title, message) {
 }
 
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (affectsAria2Config(changes, area)) void configureBadge();
+  if (!affectsAria2Config(changes, area)) return;
+  void syncRuntimeConfig();
+  void configureBadge();
 });
 chrome.alarms.onAlarm.addListener(alarm => {
   if (alarm.name === badgeRefreshAlarm) void configureBadge(true);
 });
-chrome.runtime.onStartup.addListener(() => { void configureBadge(true); });
+chrome.runtime.onStartup.addListener(() => {
+  void syncRuntimeConfig();
+  void configureBadge(true);
+});
 void chrome.alarms.get(badgeRefreshAlarm).then(alarm => {
   if (!alarm) return chrome.alarms.create(badgeRefreshAlarm, { periodInMinutes: 0.5 });
 }).catch(error => console.warn('无法安排徽章刷新', error));
 void chrome.action.setBadgeBackgroundColor({ color: '#E0E0E0' });
+void syncRuntimeConfig();
 void configureBadge();

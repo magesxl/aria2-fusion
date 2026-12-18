@@ -3,7 +3,7 @@ import { test } from 'bun:test';
 import { Window } from 'happy-dom';
 
 const tasks = [
-  { gid: 'aaaaaaaaaaaaaaaa', status: 'active', files: [{ path: 'D:\\dl\\Movie.mkv', uris: [{ uri: 'https://example.test/Movie.mkv' }] }], totalLength: '1000000', completedLength: '420000', downloadSpeed: '51200' },
+  { gid: 'aaaaaaaaaaaaaaaa', status: 'active', files: [{ index: '1', path: 'D:\\dl\\Movie.mkv', length: '1000000', completedLength: '420000', selected: 'true', uris: [{ uri: 'https://example.test/Movie.mkv' }] }], totalLength: '1000000', completedLength: '420000', downloadSpeed: '51200', uploadSpeed: '1024', eta: '3600', connections: '6', infoHash: 'abc', numSeeders: '3', seeder: 'false' },
   { gid: 'bbbbbbbbbbbbbbbb', status: 'waiting', files: [{ path: '', uris: [{ uri: 'https://example.test/queue.iso' }] }], totalLength: '0', completedLength: '0', downloadSpeed: '0' },
   { gid: 'cccccccccccccccc', status: 'error', files: [{ path: 'D:\\dl\\broken.zip', uris: [{ uri: 'https://example.test/broken.zip' }] }], totalLength: '2048', completedLength: '0', downloadSpeed: '0', errorCode: '1', errorMessage: 'network down' }
 ];
@@ -33,9 +33,12 @@ test('popup app renders tasks, sparkline, modal and settings with mocked chrome'
   };
   globalThis.fetch = async (url, init) => {
     const body = JSON.parse(init.body);
-    const result = body.method === 'system.multicall'
-      ? [[tasks], [[]], [[]]]
-      : { version: '1.37.0' };
+    let result;
+    if (body.method === 'system.multicall') result = [[tasks], [[]], [[]]];
+    else if (body.method === 'aria2.tellStatus') result = tasks[0];
+    else if (body.method === 'aria2.getPeers') {
+      result = [{ seeder: 'true' }, { seeder: 'false' }, { seeder: 'false' }];
+    } else result = { version: '1.37.0' };
     return new Response(JSON.stringify({ jsonrpc: '2.0', id: body.id, result }), {
       headers: { 'Content-Type': 'application/json' }
     });
@@ -56,6 +59,23 @@ test('popup app renders tasks, sparkline, modal and settings with mocked chrome'
   assert.match(document.querySelector('#downloadSpeed').textContent, /50 KB\/s/);
   assert.match(document.body.textContent, /已连接/);
   assert.ok(sent.some(message => message.action === 'observeBadge' && message.count === 2));
+
+  // 任务详情展示完整名称、ETA、连接数与 BT 做种/下载者
+  document.querySelector('h3').click();
+  await settle();
+  await settle();
+  assert.match(document.body.textContent, /任务详情/);
+  assert.match(document.body.textContent, /Movie\.mkv/);
+  assert.match(document.body.textContent, /https:\/\/example\.test\/Movie\.mkv/);
+  assert.match(document.body.textContent, /剩余时间/);
+  assert.match(document.body.textContent, /1 小时 0 分/);
+  assert.match(document.body.textContent, /连接数\s*6/);
+  assert.match(document.body.textContent, /做种 \/ 下载者\s*3 \/ 2/);
+  assert.ok(!document.body.textContent.includes('文件列表'));
+  assert.ok(!document.body.textContent.includes('Aria2 选项'));
+  document.querySelector('[title="关闭"]').click();
+  await nextTick();
+  assert.ok(!document.body.textContent.includes('任务详情'));
 
   // 添加任务弹窗校验 + 提交
   document.querySelector('[title="添加任务"]').click();

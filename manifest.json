@@ -15,6 +15,7 @@
   },
   "permissions": [
     "downloads",
+    "webRequest",
     "cookies",
     "storage",
     "tabs",

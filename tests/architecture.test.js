@@ -11,6 +11,10 @@ import { createConnectionPoller } from '../src/shared/connection-poller.js';
 import { pendingCount, pendingCountFromStats } from '../src/shared/pending-count.js';
 import { downloadStatus, formatTask, formatBytes, sparklineGeometry, totalSpeed } from '../src/shared/download-view.js';
 import { createTaskCommandHandler, requestTaskCommand, taskCommandAction } from '../src/shared/task-commands.js';
+import { formatDuration, formatTaskDetail, readTaskDetail } from '../src/shared/task-detail.js';
+import { classifyResponse, extensionOf, siteAllows, parseExtensionList, parseSiteList } from '../src/shared/download-rules.js';
+import { createRequestContexts } from '../src/shared/request-context.js';
+import { defaultAria2Config } from '../src/shared/aria2.js';
 
 const config = { rpcUrl: 'http://127.0.0.1:6800/jsonrpc', secret: 'fixture', enabled: true, fileSize: 1 };
 const next = { ...config, rpcUrl: 'http://127.0.0.1:6801/jsonrpc' };
@@ -349,6 +353,51 @@ test('authenticated downloads carry browser cookies to aria2 and verify there', 
   assert.deepEqual(structuredClone(events), [['add', item.url, 'PC.rar', ['Cookie: id=abc']], ['verify', '1234567890abcdef', 3000000], 'cancel', 'completed']);
 });
 
+test('task detail formats eta, connections, BT peers and full name', async () => {
+  const calls = [];
+  const detail = await readTaskDetail(config, 'g1', undefined, async (_, method, params) => {
+    calls.push([method, params[0]]);
+    switch (method) {
+      case 'aria2.tellStatus':
+        return {
+          gid: 'g1', status: 'active', totalLength: '2000', completedLength: '1000',
+          downloadSpeed: '512', uploadSpeed: '0', eta: '65', connections: '4',
+          infoHash: 'abc', numSeeders: '3', seeder: 'false', dir: 'D:\\dl',
+          files: [{ index: '1', path: 'D:\\dl\\a.mkv', uris: [{ uri: 'https://example.test/a.mkv' }] }]
+        };
+      case 'aria2.getPeers':
+        return [{ seeder: 'true' }, { seeder: 'false' }];
+      default:
+        throw new Error('Unexpected RPC method ' + method);
+    }
+  });
+  const view = formatTaskDetail(detail);
+  assert.deepEqual(calls, [['aria2.tellStatus', 'g1'], ['aria2.getPeers', 'g1']]);
+  assert.equal(view.filename, 'a.mkv');
+  assert.equal(view.url, 'https://example.test/a.mkv');
+  assert.equal(view.statusText, '下载中');
+  assert.equal(view.etaText, '1 分 5 秒');
+  assert.equal(view.connections, 4);
+  assert.equal(view.seedersText, '3');
+  assert.equal(view.leechersText, '1');
+  assert.equal(view.files, undefined);
+  assert.equal(view.options, undefined);
+
+  const noPeers = await readTaskDetail(config, 'g2', undefined, async (_, method) => {
+    if (method === 'aria2.tellStatus') return { gid: 'g2', status: 'complete', infoHash: 'abc', eta: '0' };
+    throw new Error('peers unavailable');
+  });
+  const completeView = formatTaskDetail(noPeers);
+  assert.equal(completeView.filename, '未知文件');
+  assert.equal(completeView.etaText, '已完成');
+  assert.equal(completeView.leechersText, '—');
+  assert.equal(completeView.downloadSpeedText, '0 B/s');
+  assert.equal(completeView.uploadSpeedText, '0 B/s');
+  assert.equal(formatDuration(3661), '1 小时 1 分');
+  assert.equal(formatDuration(45), '45 秒');
+  assert.equal(formatDuration(undefined), '未知');
+});
+
 test('formatTask keeps the existing row display shape', () => {
   assert.deepEqual(structuredClone(formatTask({
     status: 'active',
@@ -560,3 +609,236 @@ test('badge config sync discards stale settings reads', async () => {
   assert.deepEqual(texts, ['', '2']);
 });
 
+
+test('download rules classify responses by headers, extension and site list', () => {
+  assert.deepEqual(
+    classifyResponse({
+      url: 'https://cdn.test/unknown',
+      headers: [
+        { name: 'Content-Disposition', value: 'attachment; filename="report.pdf"' },
+        { name: 'Content-Length', value: '2048' },
+        { name: 'Accept-Ranges', value: 'bytes' }
+      ]
+    }),
+    { matched: true, filename: 'report.pdf', length: 2048, acceptRanges: true }
+  );
+  assert.equal(classifyResponse({
+    url: 'https://cdn.test/stream',
+    headers: [{ name: 'Content-Type', value: 'video/mp4' }, { name: 'Content-Range', value: 'bytes 0-99/9000' }]
+  }).length, 9000);
+  assert.equal(classifyResponse({
+    url: 'https://cdn.test/file.bin',
+    headers: [{ name: 'Content-Type', value: 'application/octet-stream' }]
+  }).matched, true);
+  assert.equal(classifyResponse({
+    url: 'https://cdn.test/page',
+    headers: [{ name: 'Content-Type', value: 'text/html; charset=utf-8' }]
+  }).matched, false);
+  assert.equal(classifyResponse({
+    url: 'https://cdn.test/archive.zip',
+    headers: [{ name: 'Content-Type', value: 'text/html' }],
+    extensions: ['zip']
+  }).matched, true);
+  assert.equal(classifyResponse({
+    url: 'https://cdn.test/archive.zip',
+    headers: [{ name: 'Content-Type', value: 'text/html' }],
+    extensions: []
+  }).matched, false);
+  assert.equal(extensionOf('https://cdn.test/path/file.TAR.GZ?token=1'), 'gz');
+
+  assert.equal(siteAllows('https://sub.example.com/a', { skipSites: ['example.com'] }), false);
+  assert.equal(siteAllows('https://other.test/a', { onlySites: ['example.com'] }), false);
+  assert.equal(siteAllows('https://cdn.example.com/a', { onlySites: ['*.example.com'] }), true);
+  assert.equal(siteAllows('https://example.com/a', {}), true);
+  assert.deepEqual(parseSiteList('Example.com\n*.foo.test, .bar.test'), ['example.com', 'foo.test', 'bar.test']);
+  assert.deepEqual(parseExtensionList('.ZIP,exe'), ['zip', 'exe']);
+});
+
+test('request contexts cache only matched GET responses for allowed sites', () => {
+  let clock = 1000;
+  const rules = { ...config, extensions: ['zip'], skipSites: ['blocked.test'] };
+  const contexts = createRequestContexts({ getConfig: () => rules, maxEntries: 2, ttl: 5000, now: () => clock });
+  contexts.rememberRequest({
+    url: 'https://cdn.test/a.zip',
+    method: 'GET',
+    requestHeaders: [
+      { name: 'Referer', value: 'https://site.test/page' },
+      { name: 'User-Agent', value: 'TestBrowser/1.0' }
+    ]
+  });
+  contexts.rememberResponse({
+    url: 'https://cdn.test/a.zip',
+    statusCode: 200,
+    responseHeaders: [
+      { name: 'Content-Disposition', value: 'attachment; filename="a.zip"' },
+      { name: 'Content-Length', value: '500' },
+      { name: 'Accept-Ranges', value: 'bytes' }
+    ]
+  });
+  const entry = contexts.lookup('https://cdn.test/a.zip');
+  assert.equal(entry.filename, 'a.zip');
+  assert.equal(entry.length, 500);
+  assert.equal(entry.referer, 'https://site.test/page');
+  assert.equal(entry.userAgent, 'TestBrowser/1.0');
+  assert.equal(entry.acceptRanges, true);
+
+  contexts.rememberResponse({
+    url: 'https://cdn.test/page.html',
+    statusCode: 200,
+    responseHeaders: [{ name: 'Content-Type', value: 'text/html' }]
+  });
+  assert.equal(contexts.lookup('https://cdn.test/page.html'), undefined);
+
+  contexts.rememberResponse({
+    url: 'https://blocked.test/a.zip',
+    statusCode: 200,
+    responseHeaders: [{ name: 'Content-Type', value: 'application/zip' }]
+  });
+  assert.equal(contexts.lookup('https://blocked.test/a.zip'), undefined);
+
+  // POST 下载无法交给 aria2，没有 GET/HEAD 请求上下文时不缓存
+  contexts.rememberRequest({ url: 'https://cdn.test/post.zip', method: 'POST', requestHeaders: [] });
+  contexts.rememberResponse({
+    url: 'https://cdn.test/post.zip',
+    statusCode: 200,
+    responseHeaders: [{ name: 'Content-Type', value: 'application/zip' }]
+  });
+  assert.equal(contexts.lookup('https://cdn.test/post.zip'), undefined);
+
+  // 容量上限按最旧淘汰
+  for (const name of ['b.zip', 'c.zip']) {
+    contexts.rememberRequest({ url: 'https://cdn.test/' + name, method: 'GET', requestHeaders: [] });
+    contexts.rememberResponse({
+      url: 'https://cdn.test/' + name,
+      statusCode: 200,
+      responseHeaders: [{ name: 'Content-Type', value: 'application/zip' }]
+    });
+  }
+  assert.equal(contexts.lookup('https://cdn.test/a.zip'), undefined);
+  assert.ok(contexts.lookup('https://cdn.test/c.zip'));
+
+  clock += 6000;
+  assert.equal(contexts.lookup('https://cdn.test/c.zip'), undefined);
+});
+
+test('handoff reuses request context and honors site rules without probing', async () => {
+  const events = [];
+  const item = {
+    state: 'in_progress',
+    url: 'https://site.test/start',
+    finalUrl: 'https://cdn.test/big.zip',
+    totalBytes: 3000000,
+    fileSize: 3000000
+  };
+  const context = {
+    url: 'https://cdn.test/big.zip',
+    referer: 'https://site.test/page',
+    userAgent: 'TestBrowser/1.0',
+    filename: 'big.zip',
+    length: 3000000,
+    acceptRanges: true,
+    observedAt: Date.now()
+  };
+  const ranges = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url, { headers }) => {
+    ranges.push([url, headers?.Range]);
+    const [start, end] = headers.Range.replace('bytes=', '').split('-').map(Number);
+    return new Response(null, {
+      status: 206,
+      headers: { 'Content-Range': `bytes ${start}-${end}/3000000` }
+    });
+  };
+  const handoff = createDownloadHandoff({
+    readConfig: async () => config,
+    downloads: {
+      search: async () => [item],
+      async cancel() {
+        events.push('cancel');
+        item.state = 'interrupted';
+        item.error = 'USER_CANCELED';
+      },
+      async erase() {
+        events.push('erase');
+      }
+    },
+    submission: createDownloadSubmission({
+      inspect: async () => { throw new Error('should not probe'); },
+      cookies: { getAll: async () => [{ name: 'sid', value: '1' }] }
+    }),
+    lookupContext: url => (url === context.url ? context : undefined),
+    tasksFor: () => ({
+      async add(uris, options) {
+        events.push(structuredClone({ uris, options }));
+        return '1234567890abcdef';
+      }
+    }),
+    report: outcome => events.push(outcome)
+  });
+  await handoff(1);
+  globalThis.fetch = originalFetch;
+
+  assert.equal(ranges.length, 2);
+  assert.deepEqual(events, [
+    {
+      uris: ['https://cdn.test/big.zip'],
+      options: {
+        out: 'big.zip',
+        header: ['Cookie: sid=1'],
+        'user-agent': 'TestBrowser/1.0',
+        referer: 'https://site.test/'
+      }
+    },
+    'cancel',
+    'erase',
+    'completed'
+  ]);
+});
+
+test('handoff skips sites listed in skipSites', async () => {
+  const events = [];
+  const item = { state: 'in_progress', url: 'https://intranet.test/big.zip', fileSize: 3000000, totalBytes: 3000000 };
+  const handoff = createDownloadHandoff({
+    readConfig: async () => ({ ...config, skipSites: ['intranet.test'] }),
+    downloads: {
+      search: async () => [item],
+      cancel: async () => events.push('cancel'),
+      erase: async () => events.push('erase')
+    },
+    submission: createDownloadSubmission({ inspect: async () => events.push('inspect') }),
+    tasksFor: () => ({ add: async () => events.push('add') }),
+    report: outcome => events.push(outcome)
+  });
+  await handoff(1);
+  assert.deepEqual(events, []);
+});
+
+test('aria2 config round-trips takeover rules', async () => {
+  let saved;
+  globalThis.chrome = {
+    storage: {
+      sync: {
+        get: async () => ({
+          rpcUrl: 'http://127.0.0.1:6800/jsonrpc',
+          aria2enabled: true,
+          aria2fileSize: 10,
+          aria2extensions: ['zip', '.EXE'],
+          aria2onlySites: 'Example.com\n*.foo.test',
+          aria2skipSites: ['intranet.local']
+        }),
+        set: async value => { saved = value; }
+      }
+    }
+  };
+  const { readAria2Config, writeAria2Config } = await import('../src/shared/aria2.js');
+  const loaded = await readAria2Config();
+  assert.deepEqual(loaded.extensions, ['zip', 'exe']);
+  assert.deepEqual(loaded.onlySites, ['example.com', 'foo.test']);
+  assert.deepEqual(loaded.skipSites, ['intranet.local']);
+
+  await writeAria2Config({ ...defaultAria2Config, extensions: 'RAR, .7z', onlySites: 'a.test', skipSites: [] });
+  assert.deepEqual(saved.aria2extensions, ['rar', '7z']);
+  assert.deepEqual(saved.aria2onlySites, ['a.test']);
+  assert.deepEqual(saved.aria2skipSites, []);
+  delete globalThis.chrome;
+});
