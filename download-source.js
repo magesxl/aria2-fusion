@@ -12,8 +12,17 @@ function isHttpUrl(value) {
   return /^https?:\/\//i.test(value || '');
 }
 
+function percentDecode(value) {
+  if (!value || !/%[0-9a-f]{2}/i.test(value)) return value;
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
 function filenameFromPath(path) {
-  return path?.split(/[\\/]/).pop();
+  return percentDecode(path?.split(/[\\/]/).pop());
 }
 
 function safeFilename(value) {
@@ -30,8 +39,9 @@ function filenameFromDisposition(disposition) {
       // 畸形的扩展字段可以回退到普通 filename。
     }
   }
+  // 部分服务端会在普通 filename 里做百分号编码，不解码会落成 %E4%B8%9C... 这种乱码文件名。
   const plain = disposition.match(/(?:^|;)\s*filename\s*=\s*(?:"((?:\\.|[^"])*)"|([^;]+))/i);
-  return safeFilename(plain?.[1]?.replace(/\\(.)/g, '$1') ?? plain?.[2]);
+  return safeFilename(percentDecode(plain?.[1]?.replace(/\\(.)/g, '$1') ?? plain?.[2]));
 }
 
 async function inspectDownloadUrl(url) {

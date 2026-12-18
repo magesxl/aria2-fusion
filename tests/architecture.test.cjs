@@ -301,3 +301,11 @@ test('badge reuses popup statistics and discards stale counts', async () => {
   await flush();
   assert.deepEqual(texts, ['', '1', '']);
 });
+
+test('percent-encoded Chinese filename is decoded', () => {
+  const { filenameFromDisposition } = loadExtensionScripts();
+  const encoded = '%E4%B8%9C%E9%83%A8%E6%96%B0%E5%9F%8E.gfc2';
+  assert.equal(filenameFromDisposition(`attachment; filename="${encoded}"`), '东部新城.gfc2');
+  assert.equal(filenameFromDisposition(`attachment; filename*=UTF-8''${encoded}`), '东部新城.gfc2');
+  assert.equal(filenameFromDisposition('attachment; filename="100%.txt"'), '100%.txt');
+});
