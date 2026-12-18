@@ -51,10 +51,6 @@ function sameAria2Connection(first, second) {
   return Boolean(first && second && first.rpcUrl === second.rpcUrl && first.secret === second.secret);
 }
 
-function getPendingDownloadCount(stats) {
-  return Number(stats.numActive) + Number(stats.numWaiting);
-}
-
 let nextAria2RequestId = 0;
 
 async function requestAria2(config, method, params = [], signal) {

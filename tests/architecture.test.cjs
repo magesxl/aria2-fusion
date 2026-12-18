@@ -5,7 +5,7 @@ const { performance } = require('node:perf_hooks');
 const test = require('node:test');
 const vm = require('node:vm');
 
-const scripts = ['aria2.js', 'download-source.js', 'aria2-tasks.js', 'download-handoff.js', 'download-list.js', 'badge-updates.js'];
+const scripts = ['aria2.js', 'connection-poller.js', 'download-source.js', 'download-view.js', 'aria2-tasks.js', 'download-handoff.js', 'download-list.js', 'badge-updates.js', 'task-commands.js'];
 const config = { rpcUrl: 'http://127.0.0.1:6800/jsonrpc', secret: 'fixture', enabled: true, fileSize: 1 };
 const next = { ...config, rpcUrl: 'http://127.0.0.1:6801/jsonrpc' };
 
@@ -352,4 +352,141 @@ test('authenticated downloads carry browser cookies to aria2 and verify there', 
   });
   await handoff(1);
   assert.deepEqual(structuredClone(events), [['add', item.url, 'PC.rar', ['Cookie: id=abc']], ['verify', '1234567890abcdef', 3000000], 'cancel', 'completed']);
+});
+
+test('formatTask keeps the existing row display shape', () => {
+  const { formatTask } = loadExtensionScripts();
+  assert.deepEqual(structuredClone(formatTask({
+    status: 'active',
+    files: [{ path: 'D:\\dl\\file.bin', uris: [{ uri: 'https://example.test/file.bin' }] }],
+    completedLength: '512',
+    totalLength: '1024',
+    downloadSpeed: '2048'
+  })), {
+    filename: 'file.bin',
+    url: 'https://example.test/file.bin',
+    progress: 50,
+    progressText: '512 B / 1 KB (50%)',
+    speed: '2 KB/s',
+    statusText: '下载中',
+    errorMessage: '',
+    filesize: '1 KB'
+  });
+
+  const fallback = formatTask({ status: 'error', errorCode: '1', errorMessage: 'x'.repeat(60), files: [{ uris: [{ uri: 'https://example.test/a/b/file.iso' }] }] });
+  assert.equal(fallback.filename, 'file.iso');
+  assert.equal(fallback.errorMessage.length, 40);
+  assert.equal(fallback.statusText, '错误');
+
+  const empty = formatTask({ status: 'removed' });
+  assert.equal(empty.filename, '未知文件');
+  assert.equal(empty.progressText, '0 B / 未知 (0%)');
+  assert.equal(empty.statusText, '已移除');
+  assert.equal(formatTask({ status: 'weird' }).statusText, '未知');
+});
+
+test('pending count and total speed share one definition', () => {
+  const { pendingCount, pendingCountFromStats, totalSpeed, formatBytes } = loadExtensionScripts();
+  const tasks = [
+    { status: 'active', downloadSpeed: '100' },
+    { status: 'waiting' },
+    { status: 'paused', downloadSpeed: '20' },
+    { status: 'complete', downloadSpeed: '500' },
+    { status: 'error', downloadSpeed: 'bad' },
+    { status: 'removed' }
+  ];
+  assert.equal(pendingCount(tasks), 3);
+  assert.equal(pendingCountFromStats({ numActive: '2', numWaiting: '1' }), 3);
+  assert.equal(totalSpeed(tasks), 620);
+  assert.equal(formatBytes(0), '0 B');
+  assert.equal(formatBytes(1536), '1.5 KB');
+});
+
+test('connection poller coalesces refreshes and drops superseded results', async () => {
+  const { createConnectionPoller } = loadExtensionScripts();
+  const reads = [];
+  const results = [];
+  const errors = [];
+  let idle = 0;
+  const poller = createConnectionPoller({
+    fetch(config, signal) {
+      const pending = Promise.withResolvers();
+      reads.push({ config, signal, ...pending });
+      return pending.promise;
+    },
+    onResult: result => results.push(result),
+    onError: error => errors.push(error.message),
+    onIdle: () => { idle++; }
+  });
+
+  assert.equal(poller.setConnection(config), true);
+  assert.equal(poller.setConnection({ ...config }), false);
+  poller.refresh();
+  poller.refresh();
+  assert.equal(reads.length, 1);
+  reads[0].resolve('stale');
+  await flush();
+  assert.equal(reads.length, 2);
+  reads[1].resolve('fresh');
+  await flush();
+  assert.deepEqual(results, ['fresh']);
+  assert.equal(idle, 1);
+
+  poller.refresh();
+  reads[2].reject(new Error('down'));
+  await flush();
+  assert.deepEqual(errors, ['down']);
+  assert.equal(idle, 2);
+
+  poller.refresh();
+  poller.setConnection(next);
+  assert.equal(reads[3].signal.aborted, true);
+  reads[3].resolve('old-server');
+  await flush();
+  assert.deepEqual(results, ['fresh']);
+  assert.equal(idle, 2);
+});
+
+test('task command protocol is owned by one module', async () => {
+  const { createTaskCommandHandler, requestTaskCommand, taskCommandAction } = loadExtensionScripts();
+  const calls = [];
+  const tasks = {
+    pause: async gid => { calls.push(['pause', gid]); return 'OK'; },
+    completedDirectory: async () => 'D:\\dl'
+  };
+  const handler = createTaskCommandHandler({
+    readConfig: async () => config,
+    tasksFor: () => tasks,
+    submit: async (_, url, options) => { calls.push(['add', url, options]); return 'gid1'; },
+    openFolder: async (target, directory) => { calls.push(['open', target.rpcUrl, directory]); }
+  });
+
+  const connection = { rpcUrl: config.rpcUrl, secret: config.secret };
+  assert.deepEqual(structuredClone(await handler.handle({ action: taskCommandAction, command: 'pause', gid: 'g1', connection })),
+    { success: true, result: 'OK' });
+  assert.deepEqual(structuredClone(await handler.handle({ action: taskCommandAction, command: 'add', url: 'https://x/y', options: { priority: '1' }, connection })),
+    { success: true, result: 'gid1' });
+  const opened = await handler.handle({ action: taskCommandAction, command: 'open', gid: 'g1', connection });
+  assert.equal(opened.success, true);
+  assert.deepEqual(calls, [
+    ['pause', 'g1'],
+    ['add', 'https://x/y', { priority: '1' }],
+    ['open', config.rpcUrl, 'D:\\dl']
+  ]);
+
+  const mismatch = await handler.handle({ action: taskCommandAction, command: 'pause', gid: 'g1', connection: { ...connection, rpcUrl: next.rpcUrl } });
+  assert.equal(mismatch.success, false);
+  assert.match(mismatch.error, /连接已切换/);
+  const unknown = await handler.handle({ action: taskCommandAction, command: 'walkThePlank', connection });
+  assert.deepEqual(structuredClone(unknown), { success: false, error: '未知任务操作' });
+
+  const sent = [];
+  const result = await requestTaskCommand(async message => {
+    sent.push(structuredClone(message));
+    return { success: true, result: 42 };
+  }, config, 'retry', { gid: 'g9' });
+  assert.equal(result, 42);
+  assert.deepEqual(sent, [{ action: 'taskCommand', command: 'retry', connection, gid: 'g9' }]);
+  await assert.rejects(() => requestTaskCommand(async () => ({ success: false, error: 'boom' }), config, 'retry', { gid: 'g9' }), /boom/);
+  await assert.rejects(() => requestTaskCommand(async () => undefined, config, 'retry', { gid: 'g9' }), /后台未返回操作结果/);
 });

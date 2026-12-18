@@ -298,7 +298,7 @@ function highlightDataPoint(index) {
 
 // 用任务列表里的速度和状态驱动图表和徽章，不再单独轮询 getGlobalStat。
 function observeSpeed(tasks) {
-  const speed = tasks.reduce((sum, task) => sum + (Number(task.downloadSpeed) || 0), 0);
+  const speed = totalSpeed(tasks);
   speedHistory.push(speed);
   if (speedHistory.length > MAX_DATA_POINTS) speedHistory.shift();
   updateHeartbeatChart(speed);
@@ -307,7 +307,7 @@ function observeSpeed(tasks) {
   void chrome.runtime.sendMessage({
     action: 'observeBadge',
     connection: { rpcUrl: aria2Config.rpcUrl, secret: aria2Config.secret },
-    count: tasks.filter(({ status }) => ['active', 'waiting', 'paused'].includes(status)).length,
+    count: pendingCount(tasks),
     observedAt: performance.timeOrigin + performance.now()
   }).catch(() => {});
 }
@@ -564,15 +564,6 @@ async function clearAllTasks() {
   }
 }
 
-const downloadStatus = {
-  active: { label: '下载中', progress: 'bg-blue-600', badge: 'bg-blue-100 text-blue-700 border-blue-200', highlight: '#e6f7ff' },
-  waiting: { label: '等待中', progress: 'bg-gray-600', badge: 'bg-gray-100 text-gray-700 border-gray-200', highlight: '#f9f0ff' },
-  paused: { label: '已暂停', progress: 'bg-amber-400', badge: 'bg-amber-100 text-amber-700 border-amber-200', highlight: '#fff7e6' },
-  complete: { label: '已完成', badge: 'bg-emerald-100 text-emerald-700 border-emerald-200', highlight: '#e6ffed' },
-  error: { label: '错误', badge: 'bg-red-100 text-red-700 border-red-200', highlight: '#fff1f0' },
-  removed: { label: '已移除' }
-};
-
 function updateDownloadList(tasks) {
   const container = document.getElementById('download-list');
   const template = document.getElementById('download-item-template');
@@ -609,7 +600,7 @@ function updateDownloadList(tasks) {
 }
 
 function updateDownloadRow(row, task) {
-  const item = convertTaskToDownloadItem(task);
+  const item = formatTask(task);
   for (const field of row.fields) {
     const value = item[field.dataset.field];
     if (field.textContent !== value) field.textContent = value;
@@ -707,16 +698,8 @@ function renderDownloadSnapshot({ state, tasks }) {
   }
 }
 
-async function sendTaskCommand(config, command, payload) {
-  const { rpcUrl, secret } = config;
-  const response = await chrome.runtime.sendMessage({
-    action: 'taskCommand',
-    command,
-    connection: { rpcUrl, secret },
-    ...payload
-  });
-  if (!response?.success) throw new Error(response?.error || '后台未返回操作结果');
-  return response.result;
+function sendTaskCommand(config, command, payload) {
+  return requestTaskCommand(message => chrome.runtime.sendMessage(message), config, command, payload);
 }
 
 function applySettings(config) {
@@ -799,81 +782,4 @@ function updateConnectionIndicator(connected) {
   indicator.className = 'px-3 py-1 rounded-full text-xs font-medium border flex items-center gap-1.5 ' +
     (connected ? 'bg-emerald-100 text-emerald-700 border-emerald-200' : 'bg-red-100 text-red-700 border-red-200');
   indicator.replaceChildren(dot, label);
-}
-
-// 将Aria2任务数据转换为前端显示格式
-function convertTaskToDownloadItem(task) {
-  // 提取文件名
-  let filename = '未知文件';
-  let url = '';
-
-  if (task.files && task.files.length > 0) {
-    if (task.files[0].path) {
-      const path = task.files[0].path;
-      const parts = path.split(/[\\/]/);
-      filename = parts[parts.length - 1];
-    }
-
-    if (task.files[0].uris && task.files[0].uris.length > 0) {
-      url = task.files[0].uris[0].uri;
-      if (!filename || filename === '未知文件') {
-        const urlParts = url.split('/');
-        filename = urlParts[urlParts.length - 1] || '未知文件';
-      }
-    }
-  }
-
-  // 计算进度
-  let progress = 0;
-  let downloaded = '0 B';
-  let total = '未知';
-  let speed = '0 B';
-  if (task.completedLength && task.totalLength) {
-    const completedLength = parseInt(task.completedLength);
-    const totalLength = parseInt(task.totalLength);
-
-    if (totalLength > 0) {
-      progress = Math.round((completedLength / totalLength) * 100);
-    }
-
-    downloaded = formatBytes(completedLength);
-    total = formatBytes(totalLength);
-  }
-
-  if (task.downloadSpeed) {
-    speed = formatBytes(parseInt(task.downloadSpeed));
-  }
-
-  // 错误信息
-  let errorMessage = '';
-  if (task.errorCode && task.errorCode !== '0') {
-    errorMessage = `错误代码: ${task.errorCode}`;
-    if (task.errorMessage) {
-      errorMessage += ` - ${task.errorMessage}`;
-    }
-  }
-
-  return {
-    filename,
-    url,
-    progress,
-    progressText: downloaded + ' / ' + total + ' (' + progress + '%)',
-    speed: speed + '/s',
-    statusText: downloadStatus[task.status]?.label || '未知',
-    errorMessage: errorMessage.slice(0, 40),
-    filesize: total
-  };
-}
-
-// 格式化字节数为可读大小
-function formatBytes(bytes, decimals = 2) {
-  if (!bytes || bytes === 0) return '0 B';
-
-  const k = 1024;
-  const dm = decimals < 0 ? 0 : decimals;
-  const sizes = ['B', 'KB', 'MB', 'GB', 'TB', 'PB', 'EB', 'ZB', 'YB'];
-
-  const i = Math.floor(Math.log(bytes) / Math.log(k));
-
-  return parseFloat((bytes / Math.pow(k, i)).toFixed(dm)) + ' ' + sizes[i];
 }

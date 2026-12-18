@@ -14,60 +14,43 @@ async function readDownloadTasks(config, signal) {
 }
 
 function createDownloadList({ render, read = readDownloadTasks, interval = 1000, idleInterval = 4000, maxInterval = 30000 }) {
-  let config;
   let visible = true;
   let timer;
-  let request;
-  let refreshRequested = false;
   let tasks;
   let delay = idleInterval;
 
-  async function load() {
-    const current = new AbortController();
-    request = current;
-    refreshRequested = false;
-
-    try {
-      const result = await read(config, current.signal);
-      if (request !== current || refreshRequested) return;
+  const poller = createConnectionPoller({
+    fetch: (config, signal) => read(config, signal),
+    onResult(result) {
       tasks = result;
       delay = tasks.some(({ status }) => status === 'active') ? interval : idleInterval;
       render({ state: 'ready', tasks });
-    } catch {
-      if (request !== current || refreshRequested) return;
+    },
+    onError() {
       // 出错后指数退避，避免对掉线的 Aria2 持续高频请求。
       delay = Math.min(delay * 2, maxInterval);
       render({ state: 'error', tasks });
-    } finally {
-      if (request === current) {
-        request = undefined;
-        if (refreshRequested) refresh();
-        else timer = setTimeout(refresh, delay);
-      }
+    },
+    onIdle() {
+      clearTimeout(timer);
+      if (visible) timer = setTimeout(refresh, delay);
     }
-  }
+  });
 
   function refresh() {
     clearTimeout(timer);
-    if (!visible || !config) return;
-    if (request) {
-      refreshRequested = true;
-      return;
-    }
-    void load();
+    if (!visible) return;
+    return poller.refresh();
   }
 
   function cancel() {
     clearTimeout(timer);
-    const previous = request;
-    request = undefined;
-    previous?.abort();
+    poller.cancel();
   }
 
   function setConnection(next) {
-    if (sameAria2Connection(config, next)) return;
-    cancel();
-    config = next;
+    if (!poller.setConnection(next)) return;
+    clearTimeout(timer);
     tasks = undefined;
     render({ state: 'loading', tasks });
     refresh();

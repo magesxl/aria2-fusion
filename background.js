@@ -1,4 +1,4 @@
-importScripts('aria2.js', 'download-source.js', 'aria2-tasks.js', 'download-handoff.js', 'badge-updates.js');
+importScripts('aria2.js', 'download-view.js', 'connection-poller.js', 'download-source.js', 'aria2-tasks.js', 'download-handoff.js', 'badge-updates.js', 'task-commands.js');
 
 const badgeRefreshAlarm = 'refresh-download-badge';
 const badge = createBadgeUpdates({
@@ -82,44 +82,24 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   }
 });
 
-const taskCommands = {
-  add: (tasks, message) => submitDownload(tasks, message.url, message.options),
-  pause: (tasks, message) => tasks.pause(message.gid),
-  resume: (tasks, message) => tasks.resume(message.gid),
-  remove: (tasks, message) => tasks.remove(message.gid),
-  retry: (tasks, message) => tasks.retry(message.gid),
-  clear: tasks => tasks.clear(),
-  open: async (tasks, message, config) => {
-    const directory = await tasks.completedDirectory(message.gid);
-    await openLocalDownloadFolder(config, directory);
-  }
-};
-
-async function runTaskCommand(message) {
-  if (!Object.hasOwn(taskCommands, message.command)) throw new Error('未知任务操作');
-  const config = await readAria2Config();
-  if (!sameAria2Connection(config, message.connection)) {
-    throw new Error('Aria2 连接已切换，请在当前列表重新操作');
-  }
-
-  try {
-    return await taskCommands[message.command](createAria2Tasks(config), message, config);
-  } finally {
-    if (message.command !== 'open') void badge.refresh();
-  }
-}
+const taskCommands = createTaskCommandHandler({
+  readConfig: readAria2Config,
+  tasksFor: createAria2Tasks,
+  submit: submitDownload,
+  openFolder: openLocalDownloadFolder
+});
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.action === 'observeBadge') {
     badge.observe(message.connection, message.count, message.observedAt);
     return;
   }
-  if (message.action !== 'taskCommand') return;
+  if (message.action !== taskCommandAction) return;
 
-  runTaskCommand(message).then(
-    result => sendResponse({ success: true, result }),
-    error => sendResponse({ success: false, error: error.message || '操作失败' })
-  );
+  taskCommands.handle(message).then(response => {
+    if (message.command !== 'open') void badge.refresh();
+    sendResponse(response);
+  });
   return true;
 });
 

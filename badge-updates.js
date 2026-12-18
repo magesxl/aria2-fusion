@@ -29,35 +29,18 @@ function createBadgeUpdates({ request = requestAria2, connect, setText }) {
     }
   }
 
-  async function readStats(current) {
-    if (current.pending) {
-      current.refreshRequested = true;
-      return current.pending;
-    }
-
-    const observedAt = now();
-    current.pending = (async () => {
-      try {
-        const stats = await request(current.config, 'aria2.getGlobalStat');
-        publish(current, getPendingDownloadCount(stats), observedAt);
-      } catch {
-        publish(current, 0, observedAt);
-      }
-    })();
-
-    try {
-      await current.pending;
-    } finally {
-      current.pending = undefined;
-      if (connection === current && current.refreshRequested) {
-        current.refreshRequested = false;
-        void readStats(current);
-      }
-    }
-  }
+  const poller = createConnectionPoller({
+    async fetch(config, signal) {
+      const observedAt = now();
+      const stats = await request(config, 'aria2.getGlobalStat', [], signal).catch(() => undefined);
+      return { observedAt, count: stats ? pendingCountFromStats(stats) : 0 };
+    },
+    onResult: ({ observedAt, count }) => publish(connection, count, observedAt),
+    onError: () => {}
+  });
 
   function refresh() {
-    if (connection) return readStats(connection);
+    if (connection) return poller.refresh();
   }
 
   function openSocket(current, retryDelay) {
@@ -90,13 +73,8 @@ function createBadgeUpdates({ request = requestAria2, connect, setText }) {
 
   function setConnection(config) {
     if (sameAria2Connection(connection?.config, config)) return false;
-    connection = {
-      config,
-      startedAt: now(),
-      observedAt: -Infinity,
-      pending: undefined,
-      refreshRequested: false
-    };
+    connection = { config, startedAt: now(), observedAt: -Infinity };
+    poller.setConnection(config);
     clearTimeout(retryTimer);
     clearTimeout(eventTimer);
     socket?.close();
